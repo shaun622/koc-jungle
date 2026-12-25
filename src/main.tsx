@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { initIAP } from '@/lib/iap';
 import { publicSignupHashFromPath } from '@/lib/signups';
+import './styles/fonts.css';
 import './index.css';
 import './styles/event-design.css';
 import './styles/app-design.css';

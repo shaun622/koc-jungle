@@ -19,7 +19,7 @@ export default defineConfig({
       // Use the existing public/manifest.webmanifest; don't generate another.
       manifest: false,
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest,webp,mp4}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest,webp,mp4,woff2}'],
         // Keep the full three-pair short film available even if the venue
         // goes offline between event setup and the last round.
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
