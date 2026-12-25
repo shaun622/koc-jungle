@@ -39,6 +39,8 @@ jobs:
       - run: node scripts/check-ios-scene.mjs
       - run: npm run build
       - run: npm exec -- cap sync ios
+      - name: Install simulator-only timing probes
+        run: node scripts/diagnose-launch-115.mjs
       - name: Launch the actual release-mode app on iOS 27
         env:
           TEST_FAMILY: ${{ matrix.family }}
@@ -53,6 +55,7 @@ jobs:
             xcrun xcresulttool get test-results summary --path "$RESULT" --format json
             xcrun xcresulttool export attachments --path "$RESULT" --output-path "ios-launch-results/$TEST_FAMILY/attachments"
             xcrun xcresulttool export diagnostics --path "$RESULT" --output-path "ios-launch-results/$TEST_FAMILY/diagnostics"
+            find "ios-launch-results/$TEST_FAMILY/diagnostics" -name 'StandardOutputAndStandardError-com.koc.padel.txt' -exec grep -E 'KOC_(STAGE|DOM)' {} \;
           fi
       - uses: actions/upload-artifact@v4
         if: always()
