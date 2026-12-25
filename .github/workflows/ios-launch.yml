@@ -2,12 +2,18 @@ name: iOS 27.2 release 1.1.5 verification
 
 on:
   workflow_dispatch:
+    inputs:
+      family:
+        description: Simulator to verify
+        required: true
+        type: choice
+        options: [iphone, ipad]
 
 permissions:
   contents: read
 
 concurrency:
-  group: padel-ios-launch-${{ github.ref }}
+  group: padel-ios-launch-${{ github.ref }}-${{ inputs.family }}
   cancel-in-progress: false
 
 jobs:
@@ -17,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        family: [iphone, ipad]
+        family: ['${{ inputs.family }}']
     env:
       COCOAPODS_DISABLE_STATS: true
       # Isolate the runtime affected by actions/runner-images#15553.
@@ -36,7 +42,9 @@ jobs:
       - run: npm exec -- cap sync ios
       - name: Launch the actual release-mode app on iOS 27.2
         timeout-minutes: 30
-        run: node scripts/run-ios-launch-tests.mjs ${{ matrix.family }}
+        env:
+          TEST_FAMILY: ${{ matrix.family }}
+        run: node scripts/run-ios-launch-tests.mjs "$TEST_FAMILY"
       - name: Export readable test evidence
         if: always()
         timeout-minutes: 4

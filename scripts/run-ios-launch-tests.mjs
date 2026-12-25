@@ -13,9 +13,16 @@ if (!sdk.startsWith('27.')) throw new Error(`Expected iOS 27 SDK, got ${sdk}.`);
 const { runtimes } = JSON.parse(run('xcrun', ['simctl', 'list', 'runtimes', '--json']));
 const required = process.env.IOS_SIMULATOR_RUNTIME || '27.2';
 const installed = runtimes.filter(r => r.isAvailable && r.identifier.includes('.iOS-') && r.version.startsWith('27.'));
-const runtime = installed.find(r => r.version === required);
-if (!runtime) throw new Error(`Expected iOS ${required}, available: ${installed.map(r => r.version).join(', ')}`);
 const deviceName = family === 'iphone' ? 'iPhone 17 Pro Max' : 'iPad Pro 13-inch (M5)';
+// The runner can have multiple runtimes with the same version (including
+// a device-specific one). Never use a different OS or model as a fallback.
+const candidates = installed.filter(r => r.version === required);
+console.log('Matching simulator runtimes:', candidates.map(r => ({
+  id: r.identifier, build: r.buildversion,
+  supported: r.supportedDeviceTypes.map(d => d.name).filter(n => n.startsWith('iPad Pro') || n.startsWith('iPhone 17'))
+})));
+const runtime = candidates.find(r => r.supportedDeviceTypes.some(d => d.name === deviceName));
+if (!runtime) throw new Error(`No iOS ${required} runtime for ${deviceName}. Available iOS versions: ${installed.map(r => r.version).join(', ')}`);
 const deviceType = runtime.supportedDeviceTypes.find(d => d.name === deviceName);
 if (!deviceType) throw new Error(`iOS 27 runtime does not support the required ${deviceName}.`);
 // Each hosted run owns a new device, never a simulator with image-baked state.
