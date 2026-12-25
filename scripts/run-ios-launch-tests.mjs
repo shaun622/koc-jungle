@@ -23,17 +23,29 @@ const device = { name: deviceName, udid, state: 'Shutdown', deviceTypeIdentifier
 const evidence = { commit: run('git', ['rev-parse', 'HEAD']).trim(), xcode: run('xcodebuild', ['-version']).trim(), sdk, runtime, device };
 fs.writeFileSync(path.join(output, 'environment.json'), JSON.stringify(evidence, null, 2));
 console.log(JSON.stringify({ ...evidence, runtime: { name: runtime.name, version: runtime.version, buildversion: runtime.buildversion } }, null, 2));
+// Compile without a running Simulator on the hosted Mac. Run the identical
+// Release binaries and UI tests on the fresh device created above.
+const common = [
+  '-workspace', 'ios/App/App.xcworkspace', '-scheme', 'App', '-configuration', 'Release',
+  '-destination', `platform=iOS Simulator,id=${device.udid}`, '-destination-timeout', '180',
+  '-parallel-testing-enabled', 'NO', '-maximum-concurrent-test-simulator-destinations', '1',
+  '-derivedDataPath', path.resolve('ios/DerivedData/LaunchTests'),
+  'CODE_SIGNING_ALLOWED=NO', 'ONLY_ACTIVE_ARCH=YES',
+];
+console.log('Building Release app and UI tests for the selected simulator', new Date().toISOString());
+const build = spawnSync('xcodebuild', [
+  ...common, '-jobs', '2', '-quiet', 'build-for-testing',
+], { stdio: 'inherit' });
+if (build.error) throw build.error;
+if (build.status !== 0) process.exit(build.status ?? 1);
+console.log('Built Release app. Booting the new simulator', new Date().toISOString());
 if (device.state !== 'Booted') run('xcrun', ['simctl', 'boot', device.udid]);
 const boot = spawnSync('xcrun', ['simctl', 'bootstatus', device.udid, '-b'], { stdio: 'inherit', timeout: 600000 });
 if (boot.error) throw new Error(`Simulator boot failed before app testing: ${boot.error.message}`);
 if (boot.status !== 0) throw new Error(`Simulator boot failed before app testing (${boot.status}).`);
+console.log('Starting UI tests', new Date().toISOString());
 const result = spawnSync('xcodebuild', [
-  '-workspace', 'ios/App/App.xcworkspace', '-scheme', 'App', '-configuration', 'Release',
-  '-destination', `platform=iOS Simulator,id=${device.udid}`, '-destination-timeout', '180',
-  '-parallel-testing-enabled', 'NO', '-maximum-concurrent-test-simulator-destinations', '1',
-  '-resultBundlePath', path.join(output, 'Launch.xcresult'),
-  '-derivedDataPath', path.resolve('ios/DerivedData/LaunchTests'),
-  'CODE_SIGNING_ALLOWED=NO', 'ONLY_ACTIVE_ARCH=YES', 'test',
+  ...common, '-resultBundlePath', path.join(output, 'Launch.xcresult'), 'test-without-building',
 ], { stdio: 'inherit' });
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
