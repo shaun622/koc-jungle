@@ -1,4 +1,4 @@
-name: iOS 27 release 1.1.5 verification
+name: iOS 27.2 release 1.1.5 verification
 
 on:
   workflow_dispatch:
@@ -13,13 +13,16 @@ concurrency:
 jobs:
   launch:
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         family: [iphone, ipad]
     env:
       COCOAPODS_DISABLE_STATS: true
+      # Isolate the runtime affected by actions/runner-images#15553.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      IOS_SIMULATOR_RUNTIME: '27.2'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,10 +34,12 @@ jobs:
       - run: node scripts/check-ios-scene.mjs
       - run: npm run build
       - run: npm exec -- cap sync ios
-      - name: Launch the actual release-mode app on iOS 27
+      - name: Launch the actual release-mode app on iOS 27.2
+        timeout-minutes: 30
         run: node scripts/run-ios-launch-tests.mjs ${{ matrix.family }}
       - name: Export readable test evidence
         if: always()
+        timeout-minutes: 4
         env:
           TEST_FAMILY: ${{ matrix.family }}
         run: |
@@ -42,7 +47,6 @@ jobs:
           if [ -d "$RESULT" ]; then
             xcrun xcresulttool get test-results summary --path "$RESULT" --format json
             xcrun xcresulttool export attachments --path "$RESULT" --output-path "ios-launch-results/$TEST_FAMILY/attachments"
-            xcrun xcresulttool export diagnostics --path "$RESULT" --output-path "ios-launch-results/$TEST_FAMILY/diagnostics"
           fi
       - uses: actions/upload-artifact@v4
         if: always()
@@ -50,7 +54,9 @@ jobs:
           name: ios27-launch-${{ matrix.family }}-${{ github.sha }}
           retention-days: 30
           if-no-files-found: warn
-          path: ios-launch-results/
+          path: |
+            ios-launch-results/*/environment.json
+            ios-launch-results/*/attachments/
 
 # No signing credentials, reviewer accounts, purchases or production event writes.
 # XCTest drives the real bundled WKWebView. This job is a gate for submission,

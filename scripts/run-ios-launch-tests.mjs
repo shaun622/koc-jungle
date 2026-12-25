@@ -11,9 +11,10 @@ const run = (tool, args) => execFileSync(tool, args, { encoding: 'utf8' });
 const sdk = run('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-version']).trim();
 if (!sdk.startsWith('27.')) throw new Error(`Expected iOS 27 SDK, got ${sdk}.`);
 const { runtimes } = JSON.parse(run('xcrun', ['simctl', 'list', 'runtimes', '--json']));
-const runtime = runtimes.filter(r => r.isAvailable && r.identifier.includes('.iOS-') && r.version.startsWith('27.'))
-  .sort((a, b) => a.version.localeCompare(b.version, undefined, { numeric: true }))[0];
-if (!runtime) throw new Error('No installed iOS 27 simulator runtime. Do not substitute a browser or older iOS.');
+const required = process.env.IOS_SIMULATOR_RUNTIME || '27.2';
+const installed = runtimes.filter(r => r.isAvailable && r.identifier.includes('.iOS-') && r.version.startsWith('27.'));
+const runtime = installed.find(r => r.version === required);
+if (!runtime) throw new Error(`Expected iOS ${required}, available: ${installed.map(r => r.version).join(', ')}`);
 const deviceName = family === 'iphone' ? 'iPhone 17 Pro Max' : 'iPad Pro 13-inch (M5)';
 const deviceType = runtime.supportedDeviceTypes.find(d => d.name === deviceName);
 if (!deviceType) throw new Error(`iOS 27 runtime does not support the required ${deviceName}.`);
@@ -44,6 +45,7 @@ const boot = spawnSync('xcrun', ['simctl', 'bootstatus', device.udid, '-b'], { s
 if (boot.error) throw new Error(`Simulator boot failed before app testing: ${boot.error.message}`);
 if (boot.status !== 0) throw new Error(`Simulator boot failed before app testing (${boot.status}).`);
 console.log('Starting UI tests', new Date().toISOString());
+console.log('Host load at simulator boot:', run('sysctl', ['-n', 'vm.loadavg']).trim());
 const result = spawnSync('xcodebuild', [
   ...common, '-resultBundlePath', path.join(output, 'Launch.xcresult'), 'test-without-building',
 ], { stdio: 'inherit' });
