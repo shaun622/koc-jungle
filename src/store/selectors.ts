@@ -79,7 +79,7 @@ export function teamMatchHistory(
     const opponentId = isA ? match.teamBId : match.teamAId;
     const ownScore = isA ? match.scoreA : match.scoreB;
     const opponentScore = isA ? match.scoreB : match.scoreA;
-    const decision = decideWinnerLoser(match, event.settings.tieRule);
+    const decision = decideWinnerLoser(match, round.tieRuleAtTime ?? event.settings.tieRule);
     const won = decision.winnerId === teamId;
     const tied = decision.isTied;
     out.push({
@@ -161,7 +161,7 @@ export function nightlyStats(event: EventState | null): NightlyStat[] {
   for (const round of completed) {
     const m = round.matches.find((mm) => mm.courtId === centreCourtId);
     if (!m) continue;
-    const decision = decideWinnerLoser(m, event.settings.tieRule);
+    const decision = decideWinnerLoser(m, round.tieRuleAtTime ?? event.settings.tieRule);
     if (!decision.winnerId) continue;
     centreWins.set(decision.winnerId, (centreWins.get(decision.winnerId) ?? 0) + 1);
   }
@@ -178,7 +178,7 @@ export function nightlyStats(event: EventState | null): NightlyStat[] {
   const teamHistories = new Map<string, boolean[]>();
   for (const round of completed) {
     for (const m of round.matches) {
-      const decision = decideWinnerLoser(m, event.settings.tieRule);
+      const decision = decideWinnerLoser(m, round.tieRuleAtTime ?? event.settings.tieRule);
       if (decision.winnerId === m.teamAId) {
         pushBool(teamHistories, m.teamAId, true);
         pushBool(teamHistories, m.teamBId, false);

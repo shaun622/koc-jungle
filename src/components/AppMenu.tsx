@@ -28,6 +28,7 @@ import { Portal } from './Portal';
 import { eventRoute } from '@/lib/eventRoutes';
 import type { EventState } from '@/types/domain';
 import { useCloudSyncStatus } from '@/store/cloudSync';
+import { CloudSyncDialog } from './CloudSyncDialog';
 
 export function AppMenu({ event, trigger, onCreate }: { event: EventState | null; trigger?: ReactNode; onCreate?: () => void }) {
   const [open, setOpen] = useState(false);
@@ -36,6 +37,7 @@ export function AppMenu({ event, trigger, onCreate }: { event: EventState | null
   const [authOpen, setAuthOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [clubOpen, setClubOpen] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
 
   const navigate = useNavigate();
   const finishEventNow = useEventStore((s) => s.finishEventNow);
@@ -118,6 +120,13 @@ export function AppMenu({ event, trigger, onCreate }: { event: EventState | null
               >
                 <Icons.Gear className="icon" />
                 <span className="app-menu-item-label">Event settings</span>
+              </button>
+            )}
+
+            {auth.user && (syncStatus.phase === 'error' || syncStatus.phase === 'pending' || syncStatus.conflicts.length > 0) && (
+              <button className="app-menu-item" onClick={() => { close(); setSyncOpen(true); }}>
+                <Icons.Account className="icon" />
+                <span className="app-menu-item-label">{syncStatus.conflicts.length ? 'Review sync conflicts' : 'Retry cloud sync'}</span>
               </button>
             )}
 
@@ -225,6 +234,7 @@ export function AppMenu({ event, trigger, onCreate }: { event: EventState | null
 
       {authOpen && <AuthModal initialError={signOutError} onClose={() => { setAuthOpen(false); setSignOutError(null); }} />}
       {clubOpen && <ClubBrandingModal onClose={() => setClubOpen(false)} />}
+      {syncOpen && <CloudSyncDialog onClose={() => setSyncOpen(false)} />}
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>
   );

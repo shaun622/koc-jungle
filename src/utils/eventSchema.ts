@@ -144,6 +144,7 @@ function validateMatch(value: unknown, field: string): Match {
     throw new InvalidEventSchemaError(`${field}.status is unsupported.`, `${field}.status`);
   }
   finiteAt(match.pointValueAtTime, `${field}.pointValueAtTime`);
+  if (match.resultEntered !== undefined) booleanAt(match.resultEntered, `${field}.resultEntered`);
   return value as Match;
 }
 
@@ -153,6 +154,12 @@ function validateLegacyRound(value: unknown, field: string): MainRound {
   integerAt(round.index, `${field}.index`);
   finiteAt(round.durationMs, `${field}.durationMs`);
   finiteAt(round.totalPausedMs, `${field}.totalPausedMs`);
+  if (round.tieRuleAtTime !== undefined && !TIE_RULES.has(String(round.tieRuleAtTime))) {
+    throw new InvalidEventSchemaError(`${field}.tieRuleAtTime is unsupported.`, `${field}.tieRuleAtTime`);
+  }
+  if (round.excludedReason !== undefined && round.excludedReason !== 'ended-early') {
+    throw new InvalidEventSchemaError(`${field}.excludedReason is unsupported.`, `${field}.excludedReason`);
+  }
   arrayAt(round.matches, `${field}.matches`).forEach((match, index) => validateMatch(match, `${field}.matches.${index}`));
   return value as MainRound;
 }
@@ -174,6 +181,9 @@ function validateCommon(value: ObjectValue, strictSettings: boolean): void {
 }
 
 function validateLegacy(value: ObjectValue): EventState {
+  if (value.completionReason !== undefined && !['scheduled', 'early', 'no-results'].includes(String(value.completionReason))) {
+    throw new InvalidEventSchemaError('event.completionReason is unsupported.', 'event.completionReason');
+  }
   const teamIds = new Set<string>();
   arrayAt(value.teams, 'event.teams').forEach((team, index) => {
     const parsed = validateTeam(team, `event.teams.${index}`);

@@ -45,6 +45,20 @@ async function fixedTwoWayTie(policy: 'golden-point' | 'tiebreak-7' | 'tiebreak-
 }
 
 describe('Americano v3 championship final', () => {
+  it.each([
+    ['tiebreak-7', 7, 0, true], ['tiebreak-7', 7, 5, true], ['tiebreak-7', 8, 6, true], ['tiebreak-7', 10, 8, true],
+    ['tiebreak-7', 8, 0, false], ['tiebreak-7', 9, 6, false], ['tiebreak-7', 99, 0, false], ['tiebreak-7', 7, 6, false],
+    ['tiebreak-10', 10, 0, true], ['tiebreak-10', 10, 8, true], ['tiebreak-10', 11, 9, true], ['tiebreak-10', 14, 12, true],
+    ['tiebreak-10', 11, 0, false], ['tiebreak-10', 12, 9, false], ['tiebreak-10', 99, 0, false], ['tiebreak-10', 10, 9, false],
+  ] as const)('applies terminal endpoints to %s at %i–%i', async (policy, a, b, accepted) => {
+    const prepared = await prepareChampionshipFinalV3(await fixedTwoWayTie(policy), {});
+    for (const [pointsA, pointsB] of [[a, b], [b, a]]) {
+      const confirmation = confirmChampionshipFinalV3(prepared, { kind: 'tiebreak', pointsA, pointsB, confirmedAt: 500 });
+      if (accepted) await expect(confirmation).resolves.toHaveProperty('championshipFinal.outcome');
+      else await expect(confirmation).rejects.toThrow(/valid tiebreak/i);
+    }
+  });
+
   it('requires exactly two tied first-place leaders and prepares a fingerprinted fixed final', async () => {
     const event = await fixedTwoWayTie();
     expect((await championshipStatusV3(event)).kind).toBe('available');

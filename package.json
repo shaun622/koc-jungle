@@ -1,7 +1,7 @@
 {
   "name": "padel-koc-app",
   "private": true,
-  "version": "1.1.4",
+  "version": "1.1.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -47,7 +47,6 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@revenuecat/purchases-capacitor": "13.2.5",
     "@supabase/supabase-js": "^2.106.2",
-    "html2canvas": "^1.4.1",
     "lucide-react": "^0.460.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

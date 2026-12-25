@@ -8,6 +8,7 @@ import type {
   ChampionshipOutcomeV3,
 } from './types';
 import { AmericanoRuntimeV3Error } from './runtime';
+import { tiebreakWinner } from '@/logic/tournament';
 
 export type ChampionshipStatusV3 =
   | { kind: 'no-results' }
@@ -143,9 +144,7 @@ function validTiebreakOutcome(event: AmericanoEventStateV3, outcome: Championshi
   if (target === null) return false;
   const { pointsA, pointsB } = outcome;
   if (!Number.isSafeInteger(pointsA) || !Number.isSafeInteger(pointsB) || pointsA < 0 || pointsB < 0) return false;
-  const high = Math.max(pointsA, pointsB);
-  const low = Math.min(pointsA, pointsB);
-  return high >= target && high - low >= 2;
+  return tiebreakWinner(pointsA, pointsB, target) !== null;
 }
 
 function validateFinalOutcome(event: AmericanoEventStateV3, outcome: ChampionshipOutcomeV3): void {

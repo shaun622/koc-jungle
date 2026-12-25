@@ -34,7 +34,7 @@ export interface EventCatalogMetadata {
 }
 
 export interface EventRepository {
-  list(): Promise<EventCatalogRecord[]>;
+  list(onUnreadable?: (id: string) => void): Promise<EventCatalogRecord[]>;
   get(id: string): Promise<EventCatalogRecord | null>;
   put(record: EventCatalogRecord): Promise<void>;
   delete(id: string): Promise<void>;
@@ -56,8 +56,8 @@ function cloneRecord(record: EventCatalogRecord): EventCatalogRecord {
 export class MemoryEventRepository implements EventRepository {
   private readonly records = new Map<string, EventCatalogRecord>();
 
-  async list(): Promise<EventCatalogRecord[]> {
-    return Array.from(this.records.values(), cloneRecord).map(assertRecord);
+  async list(onUnreadable?: (id: string) => void): Promise<EventCatalogRecord[]> {
+    return readableRecords(Array.from(this.records.values()), onUnreadable);
   }
 
   async get(id: string): Promise<EventCatalogRecord | null> {
@@ -80,13 +80,13 @@ class IndexedDbEventRepository implements EventRepository {
 
   constructor(private readonly factory: IDBFactory) {}
 
-  async list(): Promise<EventCatalogRecord[]> {
+  async list(onUnreadable?: (id: string) => void): Promise<EventCatalogRecord[]> {
     const database = await this.open();
     return requestResult<EventCatalogRecord[]>(
       database.transaction(EVENT_CATALOG_STORE_NAME, 'readonly')
         .objectStore(EVENT_CATALOG_STORE_NAME)
         .getAll(),
-    ).then((records) => records.map(cloneRecord).map(assertRecord));
+    ).then((records) => readableRecords(records, onUnreadable));
   }
 
   async get(id: string): Promise<EventCatalogRecord | null> {
@@ -101,17 +101,32 @@ class IndexedDbEventRepository implements EventRepository {
 
   async put(record: EventCatalogRecord): Promise<void> {
     assertRecord(record);
-    const database = await this.open();
-    const transaction = database.transaction(EVENT_CATALOG_STORE_NAME, 'readwrite');
-    transaction.objectStore(EVENT_CATALOG_STORE_NAME).put(cloneRecord(record));
-    await transactionComplete(transaction);
+    await this.change(record.id, store => store.put(cloneRecord(record)));
   }
 
   async delete(id: string): Promise<void> {
+    await this.change(id, store => store.delete(id));
+  }
+
+  // Check in the *same* transaction. An older tab must never replace a
+  // newer schema it couldn't read, even after a cloud refresh or deletion.
+  private async change(id: string, write: (store: IDBObjectStore) => void): Promise<void> {
     const database = await this.open();
     const transaction = database.transaction(EVENT_CATALOG_STORE_NAME, 'readwrite');
-    transaction.objectStore(EVENT_CATALOG_STORE_NAME).delete(id);
-    await transactionComplete(transaction);
+    const done = transactionComplete(transaction);
+    const store = transaction.objectStore(EVENT_CATALOG_STORE_NAME);
+    const current = store.get(id);
+    let failure: unknown;
+    current.onsuccess = () => {
+      try {
+        if (current.result !== undefined) assertRecord(current.result);
+        write(store);
+      } catch (error) {
+        failure = error;
+        transaction.abort();
+      }
+    };
+    await done.catch(error => { throw failure ?? error; });
   }
 
   private open(): Promise<IDBDatabase> {
@@ -128,8 +143,21 @@ class IndexedDbEventRepository implements EventRepository {
       request.onerror = () => reject(request.error ?? new Error('Could not open the local event catalog.'));
       request.onblocked = () => reject(new Error('The local event catalog upgrade is blocked by another tab.'));
     });
+    this.databasePromise.catch(() => { this.databasePromise = null; });
     return this.databasePromise;
   }
+}
+
+export function readableRecords(records: EventCatalogRecord[], onUnreadable?: (id: string) => void) {
+  const valid: EventCatalogRecord[] = [];
+  for (const record of records) {
+    try {
+      valid.push(assertRecord(cloneRecord(record)));
+    } catch {
+      onUnreadable?.(String(record?.id ?? 'unknown'));
+    }
+  }
+  return valid;
 }
 
 function assertRecord(record: EventCatalogRecord): EventCatalogRecord {
@@ -162,8 +190,8 @@ export function createEventRepository(factory: IDBFactory | undefined = globalTh
 
 const eventRepository = createEventRepository();
 
-export function listLocalEventRecords(): Promise<EventCatalogRecord[]> {
-  return eventRepository.list();
+export function listLocalEventRecords(onUnreadable?: (id: string) => void): Promise<EventCatalogRecord[]> {
+  return eventRepository.list(onUnreadable);
 }
 
 export function getLocalEventRecord(id: string): Promise<EventCatalogRecord | null> {

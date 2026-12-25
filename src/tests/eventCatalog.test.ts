@@ -8,6 +8,7 @@ import {
 import {
   MemoryEventRepository,
   createEventRepository,
+  readableRecords,
   type EventCatalogRecord,
 } from '@/store/eventRepository';
 import { DEFAULT_SETTINGS, type EventState } from '@/types/domain';
@@ -67,6 +68,55 @@ function makeRecord(event: EventState, updatedAt = event.createdAt): EventCatalo
 }
 
 describe('local event repository', () => {
+  it('keeps healthy events and protects unreadable IDs from legacy re-import', async () => {
+    const storage = new TestStorage();
+    storage.setItem(LEGACY_EVENT_STORAGE_KEY, JSON.stringify({ state: { event: makeEvent('newer') } }));
+    const repository = new MemoryEventRepository();
+    const records = [
+      makeRecord(makeEvent('left')),
+      { ...makeRecord(makeEvent('newer')), state: { id: 'newer', schemaVersion: 99 } },
+      { ...makeRecord(makeEvent('bad')), state: null },
+      makeRecord(makeEvent('right')),
+    ] as EventCatalogRecord[];
+    repository.list = notify => Promise.resolve(readableRecords(records, notify));
+    const catalog = createEventCatalogStore(repository, storage);
+    await catalog.getState().initialize();
+    expect(catalog.getState().events.map(e => e.id)).toEqual(['left', 'right']);
+    expect(catalog.getState().unreadableIds).toEqual(['newer', 'bad']);
+    expect(await repository.get('newer')).toBeNull();
+    expect(storage.getItem(LEGACY_IMPORT_STORAGE_KEY)).toBeNull();
+    records.splice(1, 2, makeRecord(makeEvent('repaired')));
+    await catalog.getState().refresh();
+    expect(catalog.getState().unreadableIds).toEqual([]);
+    expect(catalog.getState().events).toHaveLength(3);
+  });
+
+  it.each(['{', '{"state":{"event":{"id":4}}}'])('retains invalid backup bytes and retries after recovery', async raw => {
+    const storage = new TestStorage();
+    const repository = new MemoryEventRepository();
+    await repository.put(makeRecord(makeEvent('healthy')));
+    storage.setItem(LEGACY_EVENT_STORAGE_KEY, raw);
+    const catalog = createEventCatalogStore(repository, storage);
+    await catalog.getState().initialize();
+    expect(catalog.getState().legacyWarning).toBeTruthy();
+    expect(catalog.getState().activeEventId).toBe('healthy');
+    expect(storage.getItem(LEGACY_EVENT_STORAGE_KEY)).toEqual(raw);
+    storage.setItem(LEGACY_EVENT_STORAGE_KEY, JSON.stringify({ state: { event: makeEvent('recovered') } }));
+    await catalog.getState().refresh();
+    expect(catalog.getState().legacyWarning).toBeNull();
+    expect(catalog.getState().events).toHaveLength(2);
+  });
+
+  it('allows catalog access when pointer storage is denied', async () => {
+    const storage = new TestStorage();
+    storage.getItem = () => { throw new Error('Denied'); };
+    const repository = new MemoryEventRepository();
+    await repository.put(makeRecord(makeEvent('safe')));
+    const catalog = createEventCatalogStore(repository, storage);
+    await catalog.getState().initialize();
+    expect(catalog.getState().activeEventId).toBe('safe');
+    expect(catalog.getState().legacyWarning).toBeTruthy();
+  });
   it('falls back to isolated memory storage when IndexedDB is unavailable', async () => {
     const repository = createEventRepository(undefined);
     expect(repository).toBeInstanceOf(MemoryEventRepository);

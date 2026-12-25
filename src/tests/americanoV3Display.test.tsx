@@ -6,6 +6,7 @@ import { useEventStore } from '@/store/eventStore';
 import { addAmericanoParticipantV3, createAmericanoEventV3, previewAmericanoScheduleV3, startAmericanoEventV3, updateAmericanoConfigV3 } from '@/logic/americanoV3/runtime';
 import { computeAmericanoStandingsV3 } from '@/logic/americanoV3/standings';
 import type { AmericanoEventStateV3 } from '@/logic/americanoV3/types';
+import { getUpdateGuard } from '@/hooks/useUpdateGuard';
 
 async function liveV3() {
   let event = createAmericanoEventV3('V3 event night', 'rotating', 1);
@@ -25,6 +26,36 @@ afterEach(() => {
 });
 
 describe('Americano v3 event-night UI', () => {
+  it('requires reconfirming a changed confirmed score before round end and protects the draft from refresh', async () => {
+    const event = await liveV3();
+    act(() => useEventStore.setState({ event: event as never }));
+    renderDisplay();
+    const inputs = screen.getAllByRole('spinbutton');
+    fireEvent.change(inputs[0], { target: { value: '24' } });
+    fireEvent.change(inputs[1], { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm result' }));
+    expect(screen.getByRole('button', { name: 'End final round' })).toBeEnabled();
+    expect(getUpdateGuard()).toBeNull();
+    fireEvent.change(inputs[0], { target: { value: '23' } });
+    fireEvent.change(inputs[1], { target: { value: '1' } });
+    expect(screen.getByText('UNSAVED CHANGES')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'End final round' })).toBeDisabled();
+    expect(getUpdateGuard()).toMatch(/score you are editing/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+    expect(inputs[0]).toHaveValue(24);
+    expect(inputs[1]).toHaveValue(0);
+    expect(screen.getByRole('button', { name: 'End final round' })).toBeEnabled();
+    fireEvent.change(inputs[0], { target: { value: '23' } });
+    fireEvent.change(inputs[1], { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm result' }));
+    fireEvent.click(screen.getByRole('button', { name: 'End final round' }));
+    expect(await screen.findByText(/Two entrants are tied for first/)).toBeInTheDocument();
+    const completed = useEventStore.getState().event as unknown as AmericanoEventStateV3;
+    expect(completed.rounds[0].matches[0].result).toEqual({ kind: 'rally', scoreA: 23, scoreB: 1 });
+    expect(completed.status).toBe('complete');
+    expect(getUpdateGuard()).toBeNull();
+  });
+
   it('scores and completes a round, resolves an exact two-way tie, and keeps final points separate', async () => {
     const event = await liveV3();
     act(() => useEventStore.setState({ event: event as never }));

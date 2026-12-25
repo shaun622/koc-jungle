@@ -9,6 +9,7 @@ import './styles/app-design.css';
 import './styles/tournament-v1.css';
 import './styles/americano-v3.css';
 import './styles/scoreboard.css';
+import './styles/finals.css';
 
 // Shared links use a real path so installed PWAs and mobile browsers navigate
 // reliably. Convert it before HashRouter mounts; old #/signup links continue

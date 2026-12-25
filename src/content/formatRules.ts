@@ -10,6 +10,7 @@
  */
 
 import type { TournamentFormatId } from '@/types/domain';
+import { KOC_RANKING_ORDER } from '@/logic/kocRules';
 
 export interface FormatRuleGuide {
   id: TournamentFormatId;
@@ -39,7 +40,7 @@ const koc: FormatRuleGuide = {
     'Total event length is set by the operator (default 6 rounds).',
   ],
   scoring:
-    'Each court has a point value (higher courts pay more). Win the match → earn the court\'s point value. Final ranking sorts by total points; ties break on games-for, then qualifier score, then alphabetical.',
+    `Each court has a point value (higher courts pay more). Win the match to earn the court's point value. ${KOC_RANKING_ORDER} An organizer's manual points correction replaces that team's match-derived total.`,
 };
 
 const americano: FormatRuleGuide = {
@@ -76,7 +77,7 @@ const mexicano: FormatRuleGuide = {
     'The operator sets the total number of rounds.',
   ],
   scoring:
-    'Same court-position-based scoring. Final ranking by total points; ties break on games-for.',
+    `Each win earns the court's point value. ${KOC_RANKING_ORDER}`,
 };
 
 const roundRobin: FormatRuleGuide = {
@@ -94,7 +95,7 @@ const roundRobin: FormatRuleGuide = {
     'All groups play simultaneously across the available courts.',
   ],
   scoring:
-    'Win → earn the court\'s point value. Final ranking by total points; ties break on games-for, then qualifier score (if a qualifier was used), then alphabetical.',
+    `Win to earn the court's point value. ${KOC_RANKING_ORDER}`,
 };
 
 const bracket: FormatRuleGuide = {

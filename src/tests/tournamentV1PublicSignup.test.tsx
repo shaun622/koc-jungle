@@ -38,7 +38,7 @@ describe('tournament v1 public signup', () => {
   });
 
   it('keeps the exact immutable submission ID after an unknown outcome', async () => {
-    mocks.submit.mockRejectedValueOnce(new TournamentPublicError('NETWORK', 'Unknown outcome.')).mockResolvedValueOnce({ status: 'replayed', result: { admission: 'confirmed' } });
+    mocks.submit.mockRejectedValueOnce(new TournamentPublicError('NETWORK', 'Unknown outcome.')).mockResolvedValueOnce({ status: 'replayed', result: { entryId: 'entry', admission: 'confirmed' } });
     renderRoute();
     await screen.findByRole('heading', { name: 'Club Championship' });
     fireEvent.change(screen.getByLabelText('Player one'), { target: { value: 'Retry' } });

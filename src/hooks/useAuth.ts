@@ -8,13 +8,15 @@
 import { useEffect, useState } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
-import { flushCloudSync } from '@/store/cloudSync';
+import { flushCloudSync, startCloudSync, stopCloudSync } from '@/store/cloudSync';
 import { useTournamentStore } from '@/store/tournamentStore';
 
 let authSessionGeneration = 0;
 let authSessionFingerprint: string | null = null;
+let authSessionUserId: string | null = null;
 
 function observeSession(session: Session | null): void {
+  authSessionUserId = session?.user.id ?? null;
   const fingerprint = session ? `${session.user.id}:${session.access_token}` : null;
   if (fingerprint !== authSessionFingerprint) {
     authSessionFingerprint = fingerprint;
@@ -48,16 +50,22 @@ export function useAuth(): AuthState & {
   useEffect(() => {
     if (!supabase) return;
     let cancelled = false;
+    let observedAuthEvent = false;
     supabase.auth.getSession().then(({ data }) => {
       if (cancelled) return;
-      observeSession(data.session);
-      setUser(data.session?.user ?? null);
+      if (!observedAuthEvent) {
+        observeSession(data.session);
+        setUser(data.session?.user ?? null);
+      }
       setLoading(false);
-    });
+    }).catch(() => { if (!cancelled) setLoading(false); });
     const { data: sub } = supabase.auth.onAuthStateChange(
       (_event, session: Session | null) => {
+        if (cancelled) return;
+        observedAuthEvent = true;
         observeSession(session);
         setUser(session?.user ?? null);
+        setLoading(false);
       },
     );
     return () => {
@@ -122,10 +130,25 @@ export function useAuth(): AuthState & {
       // SECURITY DEFINER Postgres function (see supabase/schema.sql) that
       // removes the signed-in user's events + auth record. Then we sign out
       // to clear the now-orphaned local session.
-      const { error } = await supabase.rpc('delete_account');
-      if (error) return { error: error.message };
-      await supabase.auth.signOut();
-      return {};
+      const deletingUserId = user?.id;
+      if (!deletingUserId) return { error: 'Sign in before deleting your account.' };
+      stopCloudSync();
+      let deleted = false;
+      try {
+        const { error } = await supabase.rpc('delete_account');
+        if (error) return { error: error.message };
+        deleted = true;
+        await supabase.auth.signOut();
+        return {};
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : 'Could not delete your account. Try again when connected.' };
+      } finally {
+        // Preconditions run before stopping sync. A rejected RPC must restore
+        // the same owner's session, while a successful deletion stays stopped.
+        if (!deleted) {
+          if (authSessionUserId === deletingUserId) startCloudSync(deletingUserId);
+        }
+      }
     },
   };
 }

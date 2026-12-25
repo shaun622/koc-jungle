@@ -59,7 +59,7 @@ export interface Match {
   tieBreakWinnerId?: ID;
   status: MatchStatus;
   pointValueAtTime: number;
-  /** Explicitly records that an operator entered/confirmed a qualifier result.
+  /** Explicitly records that an operator entered/confirmed a match result.
    * Legacy non-zero scores remain inferable; untouched timed 0-0 does not. */
   resultEntered?: boolean;
   /**
@@ -90,6 +90,10 @@ export interface MainRound extends TimerState {
   index: number;
   matches: Match[];
   completedAt?: number;
+  /** Historical scoring policy, retained when current settings change. */
+  tieRuleAtTime?: TieRule;
+  /** Unfinished scores retained for recovery, excluded from official results. */
+  excludedReason?: 'ended-early';
   /**
    * The wave currently on court (0-based). Only meaningful when the round
    * spans multiple waves (more matches than courts). Absent means wave 0.
@@ -181,6 +185,8 @@ export interface EventState {
   format?: TournamentFormatId;
   /** Format-specific config (e.g. Round Robin group size). */
   formatConfig?: Record<string, unknown>;
+  /** An early finish counts completed rounds only. */
+  completionReason?: 'scheduled' | 'early' | 'no-results';
 }
 
 export const DEFAULT_SETTINGS: EventSettings = {

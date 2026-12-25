@@ -39,4 +39,27 @@ begin
 end;
 $$;
 
+do $$
+declare event_key uuid:='99999999-9999-4999-8999-999999999911'; state jsonb; reply jsonb; signup_key uuid; first_solo uuid; second_solo uuid;
+  first_stamp timestamptz; second_stamp timestamptz; slug text;
+begin
+  perform set_config('request.jwt.claim.sub','cccccccc-cccc-4ccc-8ccc-cccccccccccc',true);
+  select event.state into state from public.events event where event.id='99999999-9999-4999-8999-999999999901';
+  state:=(state-'id'-'revision'-'name'-'teams'-'participants')||jsonb_build_object('id',event_key,'revision','0','name','V3 fixed pairing fixture','teams','[]'::jsonb,'participants','[]'::jsonb);
+  state:=jsonb_set(state,'{formatConfig,pairingMode}','"fixed"'::jsonb);
+  reply:=public.organizer_save_event_v3(event_key,0,'99999999-9999-4999-8999-999999999912',state);
+  if reply->>'status'<>'applied' then raise exception 'Could not create fixed v3 pairing fixture: %',reply; end if;
+  reply:=public.organizer_save_signup_event_v3(event_key,1,null,0,0,'99999999-9999-4999-8999-999999999913',
+    '{"accountSlug":"v3-fixed-identity","title":"V3 Fixed Identity","venue":"Synthetic court","startsAt":null,"endsAt":null,"details":"","prizes":"","timeZone":"UTC","organizerName":"Test owner","publicContactMethod":null,"publicContactValue":""}'::jsonb,'[]'::jsonb);
+  if reply->>'status'<>'applied' then raise exception 'Could not publish fixed v3 pairing fixture: %',reply; end if;
+  signup_key:=(reply#>>'{snapshot,signup,id}')::uuid;
+  select event_slug into slug from public.signup_events where id=signup_key;
+  reply:=public.register_public_single_v3('v3-fixed-identity',slug,'V3 One','v3one@example.invalid','99999999-9999-4999-8999-999999999914'); first_solo:=(reply->>'registrationId')::uuid;
+  reply:=public.register_public_single_v3('v3-fixed-identity',slug,'V3 Two','v3two@example.invalid','99999999-9999-4999-8999-999999999915'); second_solo:=(reply->>'registrationId')::uuid;
+  select updated_at into first_stamp from public.signup_registrations where id=first_solo;
+  select updated_at into second_stamp from public.signup_registrations where id=second_solo;
+  reply:=public.organizer_pair_signup_solos(first_solo,second_solo,first_stamp,second_stamp,'99999999-9999-4999-8999-999999999916');
+  if reply#>>'{snapshot,event,state,schemaVersion}'<>'3' or jsonb_array_length(reply#>'{snapshot,event,state,teams}')<>1 then raise exception 'V3 pairing returned the wrong canonical event: %',reply; end if;
+end $$;
+
 select 'Americano v3 public signup and privacy contract passed' as result;

@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { publicSupabase, supabase } from '@/lib/supabase';
+import type { OwnerSnapshotV2 } from '@/lib/americanoV2';
 import type { MatchScoringV3, RankingTiebreakV3, ChampionshipPolicyV3 } from '@/logic/americanoV3/types';
 
 export interface PublicAmericanoRulesV3 {
@@ -47,6 +48,7 @@ export interface SignupEvent {
 }
 
 export interface SignupRegistration {
+  pairedFromRegistrationIds?: string[];
   id: string;
   signupEventId: string;
   teamName: string;
@@ -147,6 +149,23 @@ export interface SignupPromotionNotice {
 /** One complete pair in the organiser's tournament roster. The database id is
  * deliberately optional: legacy/local teams are adopted by their exact pair
  * once, then the returned registration id becomes their stable identity. */
+export interface OrganizerPairingResult {
+  requestId: string;
+  registrationId: string;
+  snapshot?: OwnerSnapshotV2;
+}
+
+export async function pairOrganizerSignupSolos(first: SignupRegistration, second: SignupRegistration, requestId: string): Promise<OrganizerPairingResult> {
+  if (!first.updatedAt || !second.updatedAt) throw new Error('Refresh the solo requests before pairing them.');
+  const { data, error } = await requireSupabase().rpc('organizer_pair_signup_solos', {
+    p_first_id: first.id, p_second_id: second.id,
+    p_first_updated_at: first.updatedAt, p_second_updated_at: second.updatedAt, p_request_id: requestId,
+  });
+  if (error) throw new Error(error.message);
+  if (!data || data.registrationId !== first.id || data.requestId !== requestId) throw new Error('The pairing outcome is unknown. Retry the same request.');
+  return data as OrganizerPairingResult;
+}
+
 export interface OrganizerSignupRosterTeam {
   registrationId?: string;
   teamName?: string;
@@ -197,6 +216,7 @@ interface SignupEventRow {
 }
 
 interface SignupRegistrationRow {
+  paired_from_registration_ids?: string[];
   id: string;
   signup_event_id: string;
   team_name: string | null;
@@ -295,6 +315,7 @@ function mapSignupMutation(data: unknown): SignupEventMutationResult {
 
 function mapRegistration(row: SignupRegistrationRow, position: number): SignupRegistration {
   return {
+    pairedFromRegistrationIds: row.paired_from_registration_ids ?? [],
     id: row.id,
     signupEventId: row.signup_event_id,
     teamName: row.team_name ?? '',

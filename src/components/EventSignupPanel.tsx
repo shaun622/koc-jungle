@@ -3,6 +3,7 @@ import { AuthModal } from '@/components/AuthModal';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Icons } from '@/components/Icons';
 import { Portal } from '@/components/Portal';
+import { SignupSoloPairing } from '@/components/SignupSoloPairing';
 import { useAuth } from '@/hooks/useAuth';
 import {
   buildSignupUrl,
@@ -933,6 +934,7 @@ export function EventSignupPanel({
                     className="setup-input"
                     aria-invalid={Boolean(fieldErrors.accountSlug)}
                     value={accountSlug}
+                    disabled={Boolean(signup)}
                     onChange={(e) => {
                       clearFieldError('accountSlug');
                       setAccountSlug(normaliseSignupLinkPart(e.target.value, ''));
@@ -941,7 +943,7 @@ export function EventSignupPanel({
                   />
                   {fieldErrors.accountSlug && <small className="signup-field-error">{fieldErrors.accountSlug}</small>}
                   <small className="setup-help">
-                    Your links start with signup/{accountSlug || 'account-name'}/
+                    {signup ? 'This published address is permanent, including after title or date changes.' : `Your links start with signup/${accountSlug || 'account-name'}/`}
                   </small>
                 </div>
                 <div
@@ -1117,6 +1119,7 @@ export function EventSignupPanel({
                     <div><strong>{formatWhen(signup.startsAt, signup.endsAt, signup.timeZone)}</strong><span>{signup.cancelledAt ? 'Event cancelled' : signup.isOpen ? 'Sign-up open' : 'Sign-up closed'}</span></div>
                   </div>
 
+                  {event.status === 'setup' && !signup.cancelledAt && <SignupSoloPairing key={signup.id} signupEventId={signup.id} onPaired={async () => { await refreshRegistrations(signup.id); setMessage('The solo requests are now one pair.'); }} />}
                   {pendingRegistrations.length > 0 && (
                     <section className="signup-admin-pending" aria-label="Waiting pairs and partner requests">
                       <div className="signup-admin-pending-heading">

@@ -4,7 +4,7 @@ begin;
 
 do $$
 declare
-  owner_id constant uuid := 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  test_owner_id constant uuid := 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   other_id constant uuid := 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   tournament_key constant uuid := '11111111-1111-4111-8111-111111111111';
   operation_id constant uuid := '12111111-1111-4111-8111-111111111111';
@@ -16,7 +16,7 @@ declare
   index integer;
 begin
   if current_database() not like 'koc_tournament_test_%' then raise exception 'Refusing Tournament V1 contract outside an isolated database'; end if;
-  insert into auth.users(id,email) values(owner_id,'owner@example.invalid'),(other_id,'other@example.invalid');
+  insert into auth.users(id,email) values(test_owner_id,'owner@example.invalid'),(other_id,'other@example.invalid');
   state := jsonb_build_object(
     'schema','tournament-v1','dataVersion',2,'id',tournament_key::text,'revision','0','createdAt',1,'updatedAt',1,
     'lifecycle','setup','archivedAt',null,
@@ -35,20 +35,20 @@ begin
     raise exception 'Client privileges are broader than the service-only completion contract';
   end if;
 
-  reply := public.internal_create_tournament_v1(owner_id,operation_id,tournament_key,'create-hash',1,state);
+  reply := public.internal_create_tournament_v1(test_owner_id,operation_id,tournament_key,'create-hash',1,state);
   if reply->>'status'<>'applied' then raise exception 'Create failed: %',reply; end if;
-  reply := public.internal_create_tournament_v1(owner_id,operation_id,tournament_key,'create-hash',1,state);
+  reply := public.internal_create_tournament_v1(test_owner_id,operation_id,tournament_key,'create-hash',1,state);
   if reply->>'status'<>'replayed' then raise exception 'Lost create response did not replay: %',reply; end if;
-  reply := public.internal_create_tournament_v1(owner_id,operation_id,'11111111-1111-4111-8111-111111111112','other-hash',1,state);
+  reply := public.internal_create_tournament_v1(test_owner_id,operation_id,'11111111-1111-4111-8111-111111111112','other-hash',1,state);
   if reply->>'code'<>'OPERATION_ID_REUSED' then raise exception 'Cross-tournament operation reuse was not rejected: %',reply; end if;
 
   next_state := jsonb_set(jsonb_set(state,'{revision}','"1"'::jsonb),'{updatedAt}','2'::jsonb);
   next_state := jsonb_set(next_state,'{entries}',jsonb_build_array(jsonb_build_object('id','entry-a','divisionId','division-a','teamName','Pair','playerIds',jsonb_build_array('player-a','player-b'),'lineupRevisionIds',jsonb_build_array('lineup-a'),'admission','confirmed','readiness','not-checked-in','createdAt',2)));
-  reply := public.internal_commit_tournament_v2(owner_id,tournament_key,command_id,'intent-a',1,0,'device-a','',0,0,'add-entry',next_state,'[{"entryId":"entry-a","contact":"+62000"}]'::jsonb,null,null,'{}'::jsonb,'{}'::jsonb);
+  reply := public.internal_commit_tournament_v2(test_owner_id,tournament_key,command_id,'intent-a',1,0,'device-a','',0,0,'add-entry',next_state,'[{"entryId":"entry-a","contact":"+62000"}]'::jsonb,null,null,'{}'::jsonb,'{}'::jsonb);
   if reply->>'status'<>'applied' or (select contact from public.tournament_contacts_v1 where tournament_id=tournament_key and entry_id='entry-a')<>'+62000' then raise exception 'Atomic command/contact commit failed: %',reply; end if;
-  reply := public.internal_commit_tournament_v2(owner_id,tournament_key,command_id,'intent-a',1,0,'device-a','',0,0,'add-entry',next_state,'[{"entryId":"entry-a","contact":"+62000"}]'::jsonb,null,null,'{}'::jsonb,'{}'::jsonb);
+  reply := public.internal_commit_tournament_v2(test_owner_id,tournament_key,command_id,'intent-a',1,0,'device-a','',0,0,'add-entry',next_state,'[{"entryId":"entry-a","contact":"+62000"}]'::jsonb,null,null,'{}'::jsonb,'{}'::jsonb);
   if reply->>'status'<>'replayed' then raise exception 'Lost command response did not replay: %',reply; end if;
-  reply := public.internal_commit_tournament_v2(owner_id,tournament_key,command_id,'changed',1,0,'device-a','',0,0,'add-entry',next_state,'[]'::jsonb,null,null,'{}'::jsonb,'{}'::jsonb);
+  reply := public.internal_commit_tournament_v2(test_owner_id,tournament_key,command_id,'changed',1,0,'device-a','',0,0,'add-entry',next_state,'[]'::jsonb,null,null,'{}'::jsonb,'{}'::jsonb);
   if reply->>'code'<>'COMMAND_ID_REUSED' then raise exception 'Changed immutable command was not rejected: %',reply; end if;
 
   next_state := jsonb_set(jsonb_set(next_state,'{revision}','"2"'::jsonb),'{meta,publicSlug}','"local-cup"'::jsonb);
@@ -76,9 +76,9 @@ begin
   if exists(select 1 from public.tournaments_v1 where id=tournament_key) then raise exception 'RLS disclosed another owner tournament'; end if;
   reset role;
 
-  reply := public.internal_delete_tournament_v1(owner_id,'44444444-4444-4444-8444-444444444444',tournament_key,'delete-hash',1);
+  reply := public.internal_delete_tournament_v1(test_owner_id,'44444444-4444-4444-8444-444444444444',tournament_key,'delete-hash',1);
   if reply->>'status'<>'applied' or not exists(select 1 from public.tournament_tombstones_v1 where tournament_id=tournament_key) then raise exception 'Delete/tombstone failed: %',reply; end if;
-  if exists(select 1 from public.tournament_operations_v1 operation_row where operation_row.owner_id=owner_id and operation_row.operation_id='44444444-4444-4444-8444-444444444444') is false then raise exception 'Delete operation receipt did not survive event cascade'; end if;
+  if exists(select 1 from public.tournament_operations_v1 operation_row where operation_row.owner_id=test_owner_id and operation_row.operation_id='44444444-4444-4444-8444-444444444444') is false then raise exception 'Delete operation receipt did not survive event cascade'; end if;
 end $$;
 
 select 'Tournament V1 completion SQL contract passed' as result;

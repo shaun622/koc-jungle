@@ -29,7 +29,7 @@ import { useStorageBroadcast } from '@/hooks/useStorageBroadcast';
 import { useAuth } from '@/hooks/useAuth';
 import { useApplyTheme } from '@/hooks/useApplyTheme';
 import { startCloudSync, stopCloudSync } from '@/store/cloudSync';
-import { logInIAP, logOutIAP } from '@/lib/iap';
+import { isIAPAvailable, logInIAP, logOutIAP } from '@/lib/iap';
 import { isPublicSignupPath } from '@/lib/signups';
 import { useEntitlementsStore } from '@/store/entitlements';
 import { eventIdFromPath, eventRoute, eventRouteForStatus, routeNameForStatus } from '@/lib/eventRoutes';
@@ -128,7 +128,7 @@ function OperatorShell() {
   );
 }
 
-function OperatorCloudSyncGate() {
+function BillingIdentityGate() {
   const auth = useAuth();
   const userId = auth.user?.id ?? null;
 
@@ -140,6 +140,12 @@ function OperatorCloudSyncGate() {
     if (userId) logInIAP(userId);
     else logOutIAP();
   }, [auth.loading, userId]);
+  return null;
+}
+
+function OperatorCloudSyncGate() {
+  const auth = useAuth();
+  const userId = auth.user?.id ?? null;
 
   useEffect(() => {
     if (!auth.cloudEnabled || auth.loading) return;
@@ -205,6 +211,7 @@ export function App() {
       <ErrorBanner />
       <UpdatePrompt />
       <StorageBroadcastGate />
+      {isIAPAvailable() && <BillingIdentityGate />}
       <CloudSyncGate />
       <Routes>
         <Route path="/signup/:accountSlug/:slug" element={<PublicSignupScreen />} />

@@ -12,6 +12,10 @@ const cloud = vi.hoisted(() => {
   const upserts: Record<string, unknown>[] = [];
   const rpcs: string[] = [];
   const handlers = new Map<string, (payload: unknown) => void>();
+  const serverRows = new Map<string, Record<string, unknown>>();
+  const receipts = new Map<string, { payload: string; revision: string }>();
+  const saveRequests: Array<Record<string, unknown>> = [];
+  let failAfterCommit = false;
 
   const channel = {
     on: (
@@ -31,7 +35,11 @@ const cloud = vi.hoisted(() => {
     from: (table: string) => ({
       select: () => ({
         eq: () => table === 'events'
-          ? { order: () => eventQueryImpl() }
+          ? { order: async () => {
+            const result = await eventQueryImpl();
+            for (const raw of result.data) { const row = raw as Record<string, unknown>; serverRows.set(String(row.id), row); }
+            return result;
+          } }
           : Promise.resolve(tombstoneResult),
       }),
       upsert: async (row: Record<string, unknown>) => {
@@ -39,7 +47,32 @@ const cloud = vi.hoisted(() => {
         return upsertImpl(row);
       },
     }),
-    rpc: async (_name: string, args: { p_event_id: string }) => {
+    rpc: async (name: string, args: { p_event_id: string; p_state?: unknown; p_base_revision?: string; p_request_id?: string }) => {
+      if (name === 'organizer_save_legacy_event') {
+        saveRequests.push({ ...args });
+        const payload = JSON.stringify({base: args.p_base_revision, state: args.p_state});
+        const receipt = receipts.get(String(args.p_request_id));
+        let row = serverRows.get(args.p_event_id);
+        if (!row && args.p_base_revision !== '0') return {data:{status:'deleted'},error:null};
+        if (receipt) {
+          if (receipt.payload !== payload) return {data:null,error:{message:'Request reused for different payload'}};
+          return { data: {status:'replayed',state:row?.state,revision:String(row?.revision ?? 1),committedRevision:receipt.revision,updatedAt:row?.updated_at}, error:null };
+        }
+        if (String(row?.revision ?? 0) !== args.p_base_revision) return {data:{status:'conflict',state:row?.state,revision:String(row?.revision)},error:null};
+        const write = { id: args.p_event_id, state: args.p_state };
+        upserts.push(write);
+        const result = await upsertImpl(write);
+        if (result.error) return { data:null, error:result.error };
+        row = serverRows.get(args.p_event_id);
+        if (String(row?.revision ?? 0) !== args.p_base_revision) return {data:{status:'conflict',state:row?.state,revision:String(row?.revision)},error:null};
+        const revision=String(Number(row?.revision ?? 0)+1);
+        const updated_at=new Date().toISOString();
+        serverRows.set(args.p_event_id,{id:args.p_event_id,state:args.p_state,revision,updated_at});
+        eventResult = {data:Array.from(serverRows.values()),error:null};
+        receipts.set(String(args.p_request_id),{payload,revision});
+        if (failAfterCommit) { failAfterCommit=false; return {data:null,error:{message:'Network response lost after commit'}}; }
+        return {data:{status:'applied',state:args.p_state,revision,committedRevision:revision,updatedAt:updated_at},error:null};
+      }
       rpcs.push(args.p_event_id);
       return rpcImpl(args.p_event_id);
     },
@@ -49,6 +82,7 @@ const cloud = vi.hoisted(() => {
     client,
     upserts,
     rpcs,
+    saveRequests,
     reset() {
       eventResult = { data: [], error: null };
       tombstoneResult = { data: [], error: null };
@@ -58,9 +92,12 @@ const cloud = vi.hoisted(() => {
       upserts.length = 0;
       rpcs.length = 0;
       handlers.clear();
+      serverRows.clear(); receipts.clear(); saveRequests.length=0; failAfterCommit=false;
     },
     setEvents(data: unknown[]) {
       eventResult = { data, error: null };
+      serverRows.clear();
+      for (const raw of data) { const row=raw as Record<string,unknown>; serverRows.set(String(row.id),row); }
     },
     setEventsError(message: string) {
       eventResult = { data: [], error: { message } };
@@ -74,10 +111,16 @@ const cloud = vi.hoisted(() => {
     setUpsertImpl(impl: typeof upsertImpl) {
       upsertImpl = impl;
     },
+    loseNextAcknowledgement() { failAfterCommit=true; },
     setRpcImpl(impl: typeof rpcImpl) {
       rpcImpl = impl;
     },
     emit(table: string, payload: unknown) {
+      const row=(payload as {new?: Record<string,unknown>}).new;
+      if(table==='events' && row?.id) {
+        serverRows.set(String(row.id),row);
+        eventResult = {data:Array.from(serverRows.values()),error:null};
+      }
       handlers.get(table)?.(payload);
     },
   };
@@ -105,6 +148,9 @@ import {
   startCloudSync,
   stopCloudSync,
   useCloudSyncStatus,
+  retryCloudSync,
+  resolveCloudSyncConflict,
+  getCloudSyncDraft,
 } from '@/store/cloudSync';
 import { useEventCatalogStore } from '@/store/eventCatalog';
 import {
@@ -133,8 +179,8 @@ function eventFixture(id: string, name: string): EventState {
   };
 }
 
-function remoteRow(event: EventState, at = '2026-08-29T10:00:00.000Z') {
-  return { id: event.id, state: event, updated_at: at };
+function remoteRow(event: EventState, at = '2026-08-29T10:00:00.000Z', revision = '1') {
+  return { id: event.id, state: event, updated_at: at, revision };
 }
 
 async function saveLocal(event: EventState, updatedAt = 1_700_000_000_000) {
@@ -463,7 +509,7 @@ describe('event-scoped cloud sync', () => {
     expect(cloud.rpcs).toEqual([]);
   });
 
-  it('keeps an edit made while the initial pull is pending', async () => {
+  it('keeps an unversioned edit made while the initial pull is pending for explicit recovery', async () => {
     const alpha = eventFixture('pending-pull-alpha', 'Before edit');
     const remoteAt = Date.parse('2026-08-29T10:00:00.000Z');
     await saveLocal(alpha, remoteAt);
@@ -485,8 +531,9 @@ describe('event-scoped cloud sync', () => {
     await vi.advanceTimersByTimeAsync(1_100);
     await settle();
 
-    expect(cloud.upserts).toHaveLength(1);
-    expect((cloud.upserts[0].state as EventState).name).toBe(edited.name);
+    expect(cloud.upserts).toHaveLength(0);
+    expect(useEventStore.getState().event?.name).toBe(edited.name);
+    expect(useCloudSyncStatus.getState().conflicts).toEqual([expect.objectContaining({eventId:alpha.id})]);
   });
 
   it('does not let a stopped delete session erase a newer event dirty marker', async () => {
@@ -734,5 +781,165 @@ describe('event-scoped cloud sync', () => {
     // Local removal is deliberately owned by eventStore.deleteLocalEvent so a
     // failed remote request cannot erase the only recoverable draft.
     expect((await listLocalEventRecords()).find((row) => row.id === event.id)).toBeTruthy();
+  });
+
+  it('rejects a concurrent device revision and archives the draft before loading cloud', async () => {
+    const alpha = eventFixture('concurrent-legacy', 'Original');
+    alpha.settings.publishedSignupId = 'published-original';
+    await saveLocal(alpha); cloud.setEvents([remoteRow(alpha)]);
+    await useEventStore.getState().selectEventById(alpha.id);
+    startCloudSync('user-1'); await settle();
+    useEventStore.getState().setEventName('Local scorekeeper edit');
+    const otherDevice = {...alpha,venue:'Other device change'};
+    cloud.emit('events',{eventType:'UPDATE',new:remoteRow(otherDevice,'2026-08-29T11:00:00Z','2')});
+    await vi.advanceTimersByTimeAsync(1100); await settle();
+    expect(cloud.upserts).toHaveLength(0);
+    expect(useCloudSyncStatus.getState().conflicts[0]).toMatchObject({eventId:alpha.id});
+    expect(getCloudSyncDraft(alpha.id)?.name).toBe('Local scorekeeper edit');
+    const recoveryId=await resolveCloudSyncConflict(alpha.id);
+    const recovery=(await listLocalEventRecords()).find(record=>record.id===recoveryId)!;
+    expect(recovery.archivedAt).not.toBe(null);
+    expect(recovery.state.name).toBe('Local scorekeeper edit (local recovery)');
+    expect(recovery.state.settings.publishedSignupId).toBeUndefined();
+    expect(useEventStore.getState().event).toMatchObject({name:'Original',venue:'Other device change'});
+    expect(useCloudSyncStatus.getState().conflicts).toEqual([]);
+    expect((await flushCloudSync()).ok).toBe(true);
+  });
+
+  it('automatically retries a transient failed save without another local edit', async () => {
+    const alpha=eventFixture('automatic-retry','Retry');
+    await saveLocal(alpha); cloud.setEvents([remoteRow(alpha)]);
+    await useEventStore.getState().selectEventById(alpha.id);
+    startCloudSync('user-1'); await settle();
+    cloud.setUpsertImpl(async()=>({error:{message:'offline'}}));
+    useEventStore.getState().setEventName('Saved after reconnect');
+    await vi.advanceTimersByTimeAsync(1100); await settle();
+    expect(useCloudSyncStatus.getState().phase).toBe('error');
+    cloud.setUpsertImpl(async()=>({error:null}));
+    await vi.advanceTimersByTimeAsync(3500); await settle();
+    expect(cloud.upserts).toHaveLength(2);
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+    expect(useCloudSyncStatus.getState().phase).toBe('synced');
+  });
+
+  it('replays the same save receipt after an acknowledgement is lost', async () => {
+    const alpha=eventFixture('ambiguous-save','Receipt replay');
+    await saveLocal(alpha); cloud.setEvents([remoteRow(alpha)]);
+    await useEventStore.getState().selectEventById(alpha.id);
+    startCloudSync('user-1'); await settle();
+    cloud.loseNextAcknowledgement();
+    useEventStore.getState().setEventName('Accepted once');
+    await vi.advanceTimersByTimeAsync(1100); await settle();
+    expect(useCloudSyncStatus.getState().phase).toBe('error');
+    await retryCloudSync(); await settle();
+    expect(cloud.saveRequests).toHaveLength(2);
+    expect(cloud.saveRequests[1]).toEqual(cloud.saveRequests[0]);
+    expect(cloud.upserts).toHaveLength(1);
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+  });
+
+  it('rebases edits after an ambiguous save onto its acknowledged revision', async () => {
+    const alpha=eventFixture('ambiguous-newer-edit','Newer edit');
+    await saveLocal(alpha); cloud.setEvents([remoteRow(alpha)]);
+    await useEventStore.getState().selectEventById(alpha.id);
+    startCloudSync('user-1'); await settle();
+    cloud.loseNextAcknowledgement();
+    useEventStore.getState().setEventName('First accepted edit');
+    await vi.advanceTimersByTimeAsync(1100); await settle();
+    useEventStore.getState().setEventName('Second local edit');
+    await retryCloudSync();
+    await vi.advanceTimersByTimeAsync(1100); await settle();
+    expect(cloud.saveRequests[1]).toEqual(cloud.saveRequests[0]);
+    expect(cloud.saveRequests.at(-1)?.p_base_revision).toBe('2');
+    expect(cloud.upserts.at(-1)?.state).toMatchObject({name:'Second local edit'});
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+  });
+
+  it('accepts a later cloud revision despite an older wall-clock time', async () => {
+    const alpha=eventFixture('clock-safe','Before');
+    await saveLocal(alpha,Date.now()+86400000); cloud.setEvents([remoteRow(alpha)]);
+    await useEventStore.getState().selectEventById(alpha.id);
+    startCloudSync('user-1'); await settle();
+    cloud.emit('events',{eventType:'UPDATE',new:remoteRow({...alpha,name:'Revision wins'},'2020-01-01T00:00:00Z','2')});
+    await settle();
+    expect(useEventStore.getState().event?.name).toBe('Revision wins');
+    expect(cloud.upserts).toEqual([]);
+  });
+
+  it('archives a dirty event deleted elsewhere and never recreates its UUID', async () => {
+    const alpha=eventFixture('deleted-dirty','Deleted during edit');
+    await saveLocal(alpha); cloud.setEvents([remoteRow(alpha)]);
+    await useEventStore.getState().selectEventById(alpha.id);
+    startCloudSync('user-1'); await settle();
+    useEventStore.getState().setEventName('Unsaved local result');
+    cloud.emit('event_tombstones',{eventType:'INSERT',new:{event_id:alpha.id,deleted_at:new Date().toISOString()}});
+    await settle(100);
+    const records=await listLocalEventRecords();
+    expect(records.some(record=>record.id===alpha.id)).toBe(false);
+    expect(records.some(record=>record.state.name==='Unsaved local result (local recovery)' && record.archivedAt!==null)).toBe(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(cloud.upserts).toEqual([]);
+    expect(useCloudSyncStatus.getState().conflicts[0]?.deleted).toBe(true);
+  });
+
+  it('reconciles clean displays after a reconnect', async () => {
+    const alpha=eventFixture('display-reconnect','Old display');
+    await saveLocal(alpha); cloud.setEvents([remoteRow(alpha)]);
+    await useEventStore.getState().selectEventById(alpha.id);
+    startCloudSync('user-1'); await settle();
+    cloud.setEvents([remoteRow({...alpha,name:'Missed while offline'},'2020-01-01T00:00:00Z','2')]);
+    window.dispatchEvent(new Event('online'));
+    await settle(100);
+    expect(useEventStore.getState().event?.name).toBe('Missed while offline');
+    expect(cloud.upserts).toEqual([]);
+  });
+
+  it('does not retry a conflict when reconnect or Retry sync is requested', async () => {
+    const alpha=eventFixture('conflict-paused','Original');
+    await saveLocal(alpha); cloud.setEvents([remoteRow(alpha)]);
+    await useEventStore.getState().selectEventById(alpha.id);
+    startCloudSync('user-1'); await settle();
+    useEventStore.getState().setEventName('Local draft');
+    cloud.emit('events',{eventType:'UPDATE',new:remoteRow({...alpha,name:'Other device'},undefined,'2')});
+    await vi.advanceTimersByTimeAsync(1100); await settle();
+    const attempts=cloud.saveRequests.length;
+    await retryCloudSync();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(cloud.saveRequests).toHaveLength(attempts);
+    expect(getCloudSyncDraft(alpha.id)?.name).toBe('Local draft');
+  });
+
+  it('does not advance an independent local draft to another tab\'s shared base revision', async () => {
+    const alpha=eventFixture('independent-tabs','Original');
+    await saveLocal(alpha); cloud.setEvents([remoteRow(alpha)]);
+    await useEventStore.getState().selectEventById(alpha.id);
+    startCloudSync('user-1'); await settle();
+    useEventStore.getState().setEventName('This tab local draft');
+    const other={...alpha,name:'Different tab accepted edit'};
+    cloud.emit('events',{eventType:'UPDATE',new:remoteRow(other,undefined,'2')});
+    // Another tab writes its own mutation ledger into the same localStorage.
+    localStorage.setItem('koc-local-mutation-v3:user-1',JSON.stringify({dirtyById:{[alpha.id]:{
+      fingerprint:JSON.stringify({...other,venue:'Other tab follow-up'}),baseRevision:'2',changedAt:Date.now(),lineageId:'other-tab-lineage',
+    }},tombstonesById:{}}));
+    const result=await flushCloudSync();
+    expect(result.ok).toBe(false);
+    expect(cloud.saveRequests.at(-1)?.p_base_revision).toBe('1');
+    expect(cloud.upserts).toEqual([]);
+    expect(getCloudSyncDraft(alpha.id)?.name).toBe('This tab local draft');
+  });
+
+  it('replays an unsettled receipt after a sync session restart',async()=>{
+    const alpha=eventFixture('receipt-restart','Original');
+    await saveLocal(alpha); cloud.setEvents([remoteRow(alpha)]);
+    await useEventStore.getState().selectEventById(alpha.id);
+    startCloudSync('user-1'); await settle();
+    cloud.loseNextAcknowledgement();
+    useEventStore.getState().setEventName('Accepted before restart');
+    await vi.advanceTimersByTimeAsync(1100); await settle();
+    stopCloudSync(); startCloudSync('user-1'); await settle();
+    await flushCloudSync(); await settle();
+    expect(cloud.saveRequests[1]).toEqual(cloud.saveRequests[0]);
+    expect(cloud.upserts).toHaveLength(1);
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
   });
 });

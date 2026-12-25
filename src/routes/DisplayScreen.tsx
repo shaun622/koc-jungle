@@ -12,6 +12,8 @@ import { isCentreCourt, type Court, type Match, type Team } from '@/types/domain
 import { useTimer } from '@/hooks/useTimer';
 import { formatMs, parseDurationInput } from '@/utils/time';
 import { unresolvedTies, decideWinnerLoser } from '@/logic/rotation';
+import { canResumeExcludedRound, isMatchResultEntered } from '@/logic/kocRules';
+import { ConfirmZeroScoreButton } from '@/components/ConfirmZeroScoreButton';
 import { Icons } from '@/components/Icons';
 import { BrandLogo } from '@/components/BrandLogo';
 import { AppMenu } from '@/components/AppMenu';
@@ -22,7 +24,7 @@ import { EventNightTimer, RoundProgress } from '@/components/EventNightTimer';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { NightlyStatsModal } from '@/components/NightlyStatsModal';
 import { RotateHint } from '@/components/RotateHint';
-import { ShareCard } from '@/components/ShareCard';
+import { hasCompletedResults } from '@/logic/scoring';
 import { SettingsModal } from '@/components/SettingsModal';
 import { EditPointsModal } from '@/components/EditPointsModal';
 import { AdjustCourtsModal } from '@/components/AdjustCourtsModal';
@@ -30,7 +32,7 @@ import { TeamAvatars } from '@/components/Avatar';
 import { useBuzzer } from '@/hooks/useBuzzer';
 import { MobileDisplay } from '@/components/MobileDisplay';
 import { TvCompleteView } from '@/components/TvCompleteView';
-import { captureAndShare } from '@/utils/shareCard';
+import { shareResults } from '@/utils/shareCard';
 import { useKeepAwake } from '@/hooks/useKeepAwake';
 import { useAnnouncements } from '@/hooks/useAnnouncements';
 import { useIsMobileDisplay } from '@/hooks/useIsMobileDisplay';
@@ -57,6 +59,7 @@ function LegacyDisplayScreen() {
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
   const [confirmFinish, setConfirmFinish] = useState(false);
+  const [confirmResume, setConfirmResume] = useState(false);
   const navigate = useNavigate();
   const isMobile = useIsMobileDisplay();
   // Don't let the iPad sleep while a round is live and mirroring to a TV.
@@ -73,8 +76,8 @@ function LegacyDisplayScreen() {
   const adjustTimer = useEventStore((s) => s.adjustTimer);
   const startNextRound = useEventStore((s) => s.startNextRound);
   const finishEventNow = useEventStore((s) => s.finishEventNow);
+  const resumeExcludedRound = useEventStore(s => s.resumeExcludedRound);
   const undoLastRound = useEventStore((s) => s.undoLastRound);
-  const podiumShareRef = useRef<HTMLDivElement>(null);
   const [sharing, setSharing] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -86,14 +89,14 @@ function LegacyDisplayScreen() {
   // Fit the complete scoreboard above the actual toolbar. Use the extra
   // vertical space on 4:3 iPads instead of leaving a 16:9 letterbox below it.
   useEffect(() => {
-    if (isMobile) return;
+    if (isMobile || event?.status === 'complete') return;
     const shell = shellRef.current;
     const toolbar = shell?.querySelector<HTMLElement>('.display-toolbar');
     function recalc() {
       const w = shell?.clientWidth || window.innerWidth;
       const reserve = toolbar ? toolbar.getBoundingClientRect().height + 12 : 0;
       const h = Math.max(1, (shell?.clientHeight || window.innerHeight) - reserve);
-      const fittedScoreboard = (event?.format ?? 'koc') === 'koc' && event?.status !== 'complete';
+      const fittedScoreboard = (event?.format ?? 'koc') === 'koc';
       const nextScale = Math.max(0.1, fittedScoreboard ? w / 1920 : Math.min(w / 1920, h / 1080));
       setCanvasSize({ scale: nextScale, canvasHeight: h / nextScale });
     }
@@ -128,6 +131,12 @@ function LegacyDisplayScreen() {
   const showOperatorRound = event.status === 'round-in-progress' && !!round;
   const showBetweenRounds = event.status === 'between-rounds' && !!event.pendingAssignments;
   const showCompleteCanvas = event.status === 'complete';
+  const hasResults = showCompleteCanvas && hasCompletedResults(event);
+  const resumeButton = showCompleteCanvas && canResumeExcludedRound(event) && (
+    <button className={hasResults ? 'btn kc-resume' : 'btn primary'} onClick={() => setConfirmResume(true)}>
+      Resume unfinished round
+    </button>
+  );
 
   // Round-end state for the bottom toolbar. When a round spans multiple waves
   // (more matches than courts), only the wave currently on court is live;
@@ -143,8 +152,8 @@ function LegacyDisplayScreen() {
   const ties = round
     ? unresolvedTies({ ...round, matches: waveMatches }, event.settings.tieRule)
     : [];
-  const realTies = ties.filter((m) => m.scoreA > 0 || m.scoreB > 0);
-  const unscored = waveMatches.filter((m) => m.scoreA === 0 && m.scoreB === 0).length;
+  const realTies = ties.filter(isMatchResultEntered);
+  const unscored = waveMatches.filter((m) => !isMatchResultEntered(m)).length;
   const scored = waveMatches.length - unscored;
   const isFinalRound = round ? round.index >= event.settings.roundsTotal : false;
 
@@ -170,7 +179,9 @@ function LegacyDisplayScreen() {
         </div>
       )}
       {isMobile && showOperatorRound && round?.index === 1 && <RotateHint />}
-      {isMobile ? (
+      {showCompleteCanvas ? (
+        <TvCompleteView event={event} />
+      ) : isMobile ? (
         <MobileDisplay event={event} />
       ) : (
         <div className="display-canvas-wrap" style={{ height: canvasHeight * scale }}>
@@ -184,9 +195,7 @@ function LegacyDisplayScreen() {
               ['--display-scale' as string]: scale,
             }}
           >
-            {showCompleteCanvas ? (
-              <TvCompleteView event={event} />
-            ) : showBetweenRounds ? (
+            {showBetweenRounds ? (
               <TvBetweenCanvas event={event} />
             ) : (
               <TvLiveCanvas
@@ -344,24 +353,25 @@ function LegacyDisplayScreen() {
         </div>
       )}
 
-      {showCompleteCanvas && (
+      {showCompleteCanvas && !hasResults && (
+        <div className="display-toolbar display-toolbar--complete">
+          {resumeButton}
+          <button className="btn" onClick={() => navigate('/home')}>Back to events</button>
+        </div>
+      )}
+      {hasResults && (
         <div className="display-toolbar display-toolbar--complete">
           <button className="btn primary lg" onClick={() => setShowStats(true)}>
-            🏆 Nightly stats
+            Nightly stats
           </button>
           <button
             className="btn"
             disabled={sharing}
             onClick={async () => {
-              if (!podiumShareRef.current) return;
               setSharing(true);
               setShareError(null);
               try {
-                const r = await captureAndShare(podiumShareRef.current, {
-                  filename: `padel-${event.name.replace(/[^a-z0-9-_]+/gi, '-')}-podium.png`,
-                  shareTitle: `${event.name} results`,
-                  shareText: 'Tonight\'s padel results 🏆',
-                });
+                const r = await shareResults(event);
                 if (!r.ok && r.error) setShareError(r.error);
               } finally {
                 setSharing(false);
@@ -376,6 +386,7 @@ function LegacyDisplayScreen() {
           <button className="btn ghost" onClick={() => navigate(eventRoute(event.id, 'leaderboard'))}>
             Full standings
           </button>
+          {resumeButton}
           {shareError && (
             <span style={{ color: 'var(--red)', fontSize: 16, alignSelf: 'center' }}>
               {shareError}
@@ -384,7 +395,14 @@ function LegacyDisplayScreen() {
         </div>
       )}
 
-      {showCompleteCanvas && <ShareCard ref={podiumShareRef} variant="podium" event={event} />}
+      <ConfirmDialog
+        open={confirmResume}
+        title="Resume the unfinished round?"
+        message="The event will reopen with the scores you entered. The clock will stay paused until you start it."
+        confirmLabel="Resume round"
+        onCancel={() => setConfirmResume(false)}
+        onConfirm={() => { setConfirmResume(false); resumeExcludedRound(); }}
+      />
 
       {/* Only the irreversible final "end event" keeps a confirm; ending a
           round mid-tournament goes straight to the next round with no dialog. */}
@@ -414,9 +432,9 @@ function LegacyDisplayScreen() {
 
       <ConfirmDialog
         open={confirmFinish}
-        title="Finish the event now?"
-        message="The podium is revealed with the scores entered so far. A round in progress that hasn't been scored is dropped."
-        confirmLabel="Finish event"
+        title="End with completed rounds only?"
+        message="Only completed rounds will count. The entire unfinished round, including any scores entered, will be excluded and saved. You can resume it from the results screen while it is still the last round and its roster is unchanged. If no rounds have results, the event ends without a champion. Finish scoring this round first if you want it to count."
+        confirmLabel="Exclude unfinished round and end"
         onConfirm={() => {
           setConfirmFinish(false);
           finishEventNow();
@@ -579,7 +597,7 @@ function DisplayToolbar({
     }
   }, [secondsLeft, isRunning, soundOn, tick]);
 
-  const endDisabled = scored === 0;
+  const endDisabled = scored === 0 || unscored > 0;
 
   return (
     <div className="display-toolbar">
@@ -803,7 +821,7 @@ function TvLiveCanvas({
   const centreA = centreMatch && event.teams.find((t) => t.id === centreMatch.teamAId);
   const centreB = centreMatch && event.teams.find((t) => t.id === centreMatch.teamBId);
   const centreResult =
-    centreMatch && showControls
+    centreMatch && showControls && isMatchResultEntered(centreMatch)
       ? decideWinnerLoser(centreMatch, event.settings.tieRule)
       : null;
 
@@ -915,6 +933,7 @@ function TvLiveCanvas({
               teamA={centreA}
               teamB={centreB}
               onNominate={onNominateTieWinner}
+              courtName={centre?.name ?? 'Centre Court'}
             />
           )}
 
@@ -1041,13 +1060,16 @@ function CentreTieRow({
   teamA,
   teamB,
   onNominate,
+  courtName,
 }: {
   match: Match;
   teamA: Team;
   teamB: Team;
   onNominate: (matchId: string, winnerId: string) => void;
+  courtName: string;
 }) {
-  const tied = match.scoreA === match.scoreB && (match.scoreA > 0 || match.scoreB > 0);
+  if (!isMatchResultEntered(match)) return <ConfirmZeroScoreButton match={match} courtName={courtName} />;
+  const tied = match.scoreA === match.scoreB;
   if (!tied) return null;
   return (
     <div className="tv-centre-tie">
@@ -1109,11 +1131,11 @@ function TvCourtCard({
   }
   const teamA = teams.find((t) => t.id === match.teamAId);
   const teamB = teams.find((t) => t.id === match.teamBId);
-  const result = showControls ? decideWinnerLoser(match, tieRule) : null;
+  const result = showControls && isMatchResultEntered(match) ? decideWinnerLoser(match, tieRule) : null;
   const aWin = match.scoreA > match.scoreB || result?.winnerId === match.teamAId;
   const bWin = match.scoreB > match.scoreA || result?.winnerId === match.teamBId;
   const tied =
-    match.scoreA === match.scoreB && (match.scoreA > 0 || match.scoreB > 0);
+    match.scoreA === match.scoreB && isMatchResultEntered(match);
 
   return (
     <div className="tv-court">
@@ -1172,6 +1194,7 @@ function TvCourtCard({
           </button>
         </div>
       )}
+      {showControls && <ConfirmZeroScoreButton match={match} courtName={court.name} />}
     </div>
   );
 }
@@ -1222,8 +1245,6 @@ function ScoreCell({
 }
 
 // ============================================================
-// TV Complete canvas (podium + final standings) — extracted to
-// src/components/TvCompleteView.tsx so the ShareCard can reuse it.
 // ============================================================
 
 // ============================================================

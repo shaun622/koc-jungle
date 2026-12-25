@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { eventRoute } from '@/lib/eventRoutes';
 import {
@@ -18,6 +18,8 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { useEventStore } from '@/store/eventStore';
 import { useAuth } from '@/hooks/useAuth';
+import { useUpdateGuard } from '@/hooks/useUpdateGuard';
+import { isKocRosterLocked, isKocTieRuleLocked, SUPPORTED_TIE_RULES, TIE_RULE_LABELS } from '@/logic/kocRules';
 import { activeTeams } from '@/store/selectors';
 import { getFormat } from '@/logic/formats';
 import { isCentreCourt, type Court, type Player, type QualifierUnit, type Team, type TieRule } from '@/types/domain';
@@ -48,13 +50,6 @@ import {
 import { AmericanoSetup } from '@/components/americano/AmericanoSetup';
 import { AmericanoSetupV3 } from '@/components/americano/AmericanoSetupV3';
 import { isAmericanoEventV2, isAmericanoEventV3, type VersionedEventState } from '@/logic/eventVersions';
-
-const TIE_RULE_LABELS: Record<TieRule, string> = {
-  'operator-decides': 'Operator nominates winner',
-  'team-a-wins': 'Team A wins',
-  'split-points': 'Split points',
-  replay: 'Replay match',
-};
 
 function LegacySetupScreen() {
   const event = useEventStore((s) => s.event);
@@ -104,6 +99,10 @@ function LegacySetupScreen() {
   }, [event?.id]);
 
   const requestRemoveTeam = (id: string) => {
+    if (event && isKocRosterLocked(event)) {
+      setTeamActionError('The roster is locked. Edit this team to substitute player names, or reset play before changing teams.');
+      return;
+    }
     setConfirmRemoveTeamId(id);
   };
   const confirmedTeam =
@@ -165,6 +164,9 @@ function LegacySetupScreen() {
     playerTwo: string;
     contact: string;
   }) => {
+    if (isKocRosterLocked(event)) {
+      throw new Error('The roster is locked. Edit an existing team for a substitution, or reset play before adding teams.');
+    }
     setTeamActionBusyId('add');
     setTeamActionError(null);
     try {
@@ -245,6 +247,11 @@ function LegacySetupScreen() {
 
   const removeSelectedTeam = async () => {
     if (!confirmedTeam) return;
+    if (isKocRosterLocked(event)) {
+      setTeamActionError('The roster is locked. Edit the player names for a substitution, or reset play before removing teams.');
+      setConfirmRemoveTeamId(null);
+      return;
+    }
     setTeamActionBusyId(confirmedTeam.id);
     setTeamActionError(null);
     try {
@@ -403,6 +410,8 @@ function LegacySetupScreen() {
     }
   };
   const format = getFormat(event.format);
+  const rosterLocked = isKocRosterLocked(event);
+  const tieRuleLocked = isKocTieRuleLocked(event);
   const expectedTeams = event.courts.length * 2;
   const qualifierEnabled = event.settings.qualifierEnabled !== false;
   const qualifierUnit = event.settings.qualifierUnit ?? 'points';
@@ -613,8 +622,9 @@ function LegacySetupScreen() {
         {format.id === 'round-robin' && (
           <div className="setup-form" style={{ marginBottom: 12 }}>
             <div className="setup-field">
-              <label>Group size</label>
+              <label htmlFor="setup-group-size">Group size</label>
               <NumberField
+                id="setup-group-size"
                 value={rrGroupSize}
                 min={2}
                 max={12}
@@ -665,16 +675,18 @@ function LegacySetupScreen() {
         )}
         <div className="setup-form">
           <div className="setup-field">
-            <label>Event name</label>
+            <label htmlFor="setup-event-name">Event name</label>
             <input
+              id="setup-event-name"
               className="setup-input"
               value={event.name}
               onChange={(e) => setEventName(e.target.value)}
             />
           </div>
           <div className="setup-field">
-            <label>Venue</label>
+            <label htmlFor="setup-venue">Venue</label>
             <input
+              id="setup-venue"
               className="setup-input"
               value={event.venue ?? ''}
               onChange={(e) => setEventVenue(e.target.value)}
@@ -688,8 +700,9 @@ function LegacySetupScreen() {
           />
           {format.id !== 'bracket' && format.id !== 'round-robin' && (
             <div className="setup-field">
-              <label>Total rounds</label>
+              <label htmlFor="setup-rounds-total">Total rounds</label>
               <NumberField
+                id="setup-rounds-total"
                 value={event.settings.roundsTotal}
                 min={1}
                 max={20}
@@ -698,18 +711,23 @@ function LegacySetupScreen() {
             </div>
           )}
           <div className="setup-field">
-            <label>Tie rule</label>
+            <label htmlFor="setup-tie-rule">Tie rule</label>
             <select
+              id="setup-tie-rule"
               className="setup-input"
               value={event.settings.tieRule}
+              disabled={tieRuleLocked && event.settings.tieRule !== 'split-points'}
               onChange={(e) => updateSettings({ tieRule: e.target.value as TieRule })}
             >
-              {(Object.keys(TIE_RULE_LABELS) as TieRule[]).map((rule) => (
+              {event.settings.tieRule === 'split-points' && <option value="split-points" disabled>{TIE_RULE_LABELS['split-points']}</option>}
+              {SUPPORTED_TIE_RULES.filter((rule) => !tieRuleLocked || event.settings.tieRule !== 'split-points' || rule === 'operator-decides').map((rule) => (
                 <option key={rule} value={rule}>
                   {TIE_RULE_LABELS[rule]}
                 </option>
               ))}
             </select>
+            {tieRuleLocked && <small>Tie rules are fixed after main play starts. Completed results retain their original rule.</small>}
+            {event.settings.tieRule === 'split-points' && <small role="status">Split points has been retired. Choose operator decisions to continue. Previous results stay unchanged.</small>}
           </div>
           <DurationField
             label="Warning flash at"
@@ -717,15 +735,19 @@ function LegacySetupScreen() {
             onChange={(ms) => updateSettings({ warningAtMs: ms })}
           />
           <div className="setup-field">
-            <label>Buzzer on timer end</label>
+            <label htmlFor="setup-buzzer">Buzzer on timer end</label>
             <ToggleField
+              id="setup-buzzer"
+              label="Buzzer on timer end"
               value={event.settings.soundOnTimerEnd}
               onChange={(v) => updateSettings({ soundOnTimerEnd: v })}
             />
           </div>
           <div className="setup-field">
-            <label>Announce round start</label>
+            <label htmlFor="setup-announcements">Announce round start</label>
             <ToggleField
+              id="setup-announcements"
+              label="Announce round start"
               value={event.settings.announceRoundStart}
               onChange={(v) => updateSettings({ announceRoundStart: v })}
             />
@@ -734,8 +756,11 @@ function LegacySetupScreen() {
           {format.usesQualifier && (
             <>
               <div className="setup-field">
-                <label>Use qualifier round</label>
+                <label htmlFor="setup-qualifier-enabled">Use qualifier round</label>
                 <ToggleField
+                  id="setup-qualifier-enabled"
+                  label="Use qualifier round"
+                  disabled={event.status !== 'setup'}
                   value={qualifierEnabled}
                   onChange={(v) => setQualifierEnabled(v)}
                 />
@@ -743,8 +768,10 @@ function LegacySetupScreen() {
               {qualifierEnabled && (
                 <>
                   <div className="setup-field">
-                    <label>Qualifier scored in</label>
+                    <label htmlFor="setup-qualifier-unit">Qualifier scored in</label>
                     <select
+                      id="setup-qualifier-unit"
+                      disabled={event.status !== 'setup'}
                       className="setup-input"
                       value={qualifierUnit}
                       onChange={(e) =>
@@ -757,7 +784,7 @@ function LegacySetupScreen() {
                     </select>
                   </div>
                   <div className="setup-field">
-                    <label>
+                    <label htmlFor="setup-qualifier-target">
                       {qualifierUnit === 'time'
                         ? 'Minutes per match'
                         : qualifierUnit === 'games'
@@ -765,6 +792,8 @@ function LegacySetupScreen() {
                           : 'Points to'}
                     </label>
                     <NumberField
+                      id="setup-qualifier-target"
+                      disabled={event.status !== 'setup'}
                       value={event.settings.qualifierTarget ?? 16}
                       min={1}
                       max={qualifierUnit === 'time' ? 60 : 99}
@@ -825,7 +854,9 @@ function LegacySetupScreen() {
           <div className="setup-mid-event-banner">
             <strong>Mid-event edits.</strong> Editing a player name is a safe substitution. The
             team's points and standings stay attached to the team, not the individual player.{' '}
-            {event.format === 'americano'
+            {rosterLocked
+              ? 'The KoC roster is locked. Use Edit team to substitute player names while keeping the team’s scores. Reset play before adding or removing teams.'
+              : event.format === 'americano'
               ? 'Before the round timer starts, adding a team refreshes the draw and fills any available court space. Once play has started, the new team joins from the next round. A removed team drops out of future rounds.'
               : event.format === 'mexicano'
                 ? 'A team you add now joins the schedule from the next round; a removed team drops out of it. The current round is unaffected.'
@@ -834,12 +865,13 @@ function LegacySetupScreen() {
                 : "Adding or removing a team won't change the current round; removed teams are skipped in future rotations, and an added team needs to be dragged into a court on the next rotation preview."}
           </div>
         )}
-        <NewTeamForm
+        {!rosterLocked && <NewTeamForm
           busy={teamActionBusyId === 'add'}
           onAdd={addTeamFromSetup}
-        />
+        />}
         <SortableTeamList
           teams={teams}
+          canRemove={!rosterLocked}
           canReorder={event.status === 'setup'}
           busyId={teamActionBusyId}
           onReorder={(ids) => void moveTeams(ids)}
@@ -958,6 +990,7 @@ function LegacySetupScreen() {
 
 function SortableTeamList({
   teams,
+  canRemove,
   canReorder,
   busyId,
   onReorder,
@@ -967,6 +1000,7 @@ function SortableTeamList({
   onAvatarClear,
 }: {
   teams: Team[];
+  canRemove: boolean;
   canReorder: boolean;
   busyId: string | null;
   onReorder: (orderedIds: string[]) => void;
@@ -1006,6 +1040,7 @@ function SortableTeamList({
               team={team}
               index={index}
               canReorder={canReorder && !busyId}
+              canRemove={canRemove}
               busy={busyId === team.id}
               onEdit={onEdit}
               onRemove={onRemove}
@@ -1023,6 +1058,7 @@ function SortableTeamRow({
   team,
   index,
   canReorder,
+  canRemove,
   busy,
   onEdit,
   onRemove,
@@ -1032,6 +1068,7 @@ function SortableTeamRow({
   team: Team;
   index: number;
   canReorder: boolean;
+  canRemove: boolean;
   busy: boolean;
   onEdit: (teamId: string) => void;
   onRemove: (teamId: string) => void;
@@ -1097,10 +1134,10 @@ function SortableTeamRow({
         <button
           type="button"
           className="setup-team-action danger"
-          disabled={busy}
+          disabled={busy || !canRemove}
           onClick={() => onRemove(team.id)}
           aria-label="Remove team completely"
-          title="Remove team completely"
+          title={canRemove ? 'Remove team completely' : 'Roster locked. Edit player names for a substitution.'}
         >
           <Icons.Trash className="icon" />
         </button>
@@ -1126,6 +1163,9 @@ function EditTeamModal({
   const [playerOne, setPlayerOne] = useState(team.players[0].name);
   const [playerTwo, setPlayerTwo] = useState(team.players[1].name);
   const [contact, setContact] = useState(registration?.contact ?? '');
+  useUpdateGuard(teamName !== (team.name ?? '') || playerOne !== team.players[0].name
+    || playerTwo !== team.players[1].name || contact !== (registration?.contact ?? '')
+    ? 'Save or cancel the team changes before refreshing.' : null);
   const valid = playerOne.trim().length > 0
     && playerTwo.trim().length > 0
     && (!registration || contact.trim().length >= 3);
@@ -1243,6 +1283,7 @@ function PlayerInput({
       />
       <input
         className="setup-input setup-player-name"
+        aria-label={`${placeholder} ${player.name}`}
         value={player.name}
         onChange={(e) => onNameChange(e.target.value)}
         placeholder={placeholder}
@@ -1264,15 +1305,26 @@ function PlayerInput({
 }
 
 function ToggleField({
+  id,
+  label,
+  disabled,
   value,
   onChange,
 }: {
+  id: string;
+  label: string;
+  disabled?: boolean;
   value: boolean;
   onChange: (v: boolean) => void;
 }) {
   return (
     <button
+      id={id}
       type="button"
+      role="switch"
+      aria-label={label}
+      aria-checked={value}
+      disabled={disabled}
       className={'settings-toggle ' + (value ? 'on' : '')}
       onClick={() => onChange(!value)}
       aria-pressed={value}
@@ -1291,11 +1343,13 @@ function DurationField({
   valueMs: number;
   onChange: (ms: number) => void;
 }) {
+  const inputId = useId();
   const [text, setText] = useState(formatMs(valueMs));
   return (
     <div className="setup-field">
-      <label>{label}</label>
+      <label htmlFor={inputId}>{label}</label>
       <input
+        id={inputId}
         className="setup-input"
         value={text}
         onChange={(e) => setText(e.target.value)}
@@ -1333,6 +1387,8 @@ function NewTeamForm({
   const [p1, setP1] = useState('');
   const [p2, setP2] = useState('');
   const [contact, setContact] = useState('');
+  useUpdateGuard(teamName || p1 || p2 || contact
+    ? 'Add or clear the team you are entering before refreshing.' : null);
   const valid = p1.trim() && p2.trim();
   const submit = async () => {
     if (!valid || busy) return;
@@ -1356,12 +1412,14 @@ function NewTeamForm({
       <input
         className="setup-input"
         placeholder="Team name (optional)"
+        aria-label="New team name"
         value={teamName}
         onChange={(e) => setTeamName(e.target.value)}
       />
       <input
         className="setup-input"
         placeholder="Player A"
+        aria-label="New team player A"
         value={p1}
         onChange={(e) => setP1(e.target.value)}
         onKeyDown={(e) => {
@@ -1371,6 +1429,7 @@ function NewTeamForm({
       <input
         className="setup-input"
         placeholder="Player B"
+        aria-label="New team player B"
         value={p2}
         onChange={(e) => setP2(e.target.value)}
         onKeyDown={(e) => {
@@ -1380,6 +1439,7 @@ function NewTeamForm({
       <input
         className="setup-input"
         placeholder="WhatsApp or phone (optional)"
+        aria-label="New team contact"
         value={contact}
         onChange={(e) => setContact(e.target.value)}
         onKeyDown={(e) => {
@@ -1393,6 +1453,7 @@ function NewTeamForm({
       >
         {busy ? 'Adding…' : '+ Add team'}
       </button>
+      {(teamName || p1 || p2 || contact) && <button type="button" className="btn" disabled={busy} onClick={() => { setTeamName(''); setP1(''); setP2(''); setContact(''); }}>Clear team draft</button>}
     </div>
   );
 }
@@ -1405,6 +1466,8 @@ export function SetupScreen() {
 }
 
 function NumberField({
+  id,
+  ariaLabel,
   value,
   min,
   max,
@@ -1412,6 +1475,8 @@ function NumberField({
   className = 'setup-input',
   disabled,
 }: {
+  id?: string;
+  ariaLabel?: string;
   value: number;
   min: number;
   max: number;
@@ -1420,13 +1485,14 @@ function NumberField({
   disabled?: boolean;
 }) {
   const [text, setText] = useState(String(value));
+  useUpdateGuard(text !== String(value) ? 'Save or clear the number you are editing before refreshing.' : null);
   // Re-sync if external value changes while the field isn't focused
   useEffect(() => {
     setText(String(value));
   }, [value]);
   const commit = () => {
-    const n = parseInt(text, 10);
-    if (!Number.isNaN(n) && n >= min && n <= max) {
+    const n = Number(text);
+    if (text.trim() && Number.isInteger(n) && n >= min && n <= max) {
       onCommit(n);
       setText(String(n));
     } else {
@@ -1435,6 +1501,8 @@ function NumberField({
   };
   return (
     <input
+      id={id}
+      aria-label={ariaLabel}
       type="number"
       inputMode="numeric"
       min={min}
@@ -1555,11 +1623,13 @@ function SortableCourtRow({
       <div className="setup-court-pos">{court.position}</div>
       <input
         className="setup-input"
+        aria-label={`Court ${court.position} name`}
         value={court.name}
         onChange={(e) => onRename(court.id, e.target.value)}
       />
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <NumberField
+          ariaLabel={`Points awarded on ${court.name}`}
           className="setup-court-pts-input setup-input"
           value={court.pointValue}
           min={0}

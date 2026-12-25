@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { useEventStore } from '@/store/eventStore';
+import { isMatchResultEntered } from '@/logic/kocRules';
+import { ConfirmZeroScoreButton } from '@/components/ConfirmZeroScoreButton';
 import {
   currentRound,
   leaderboard,
-  nightlyStats,
   rankMovements,
   teamLabelShort,
   teamNameFor,
@@ -26,13 +27,12 @@ type MovementArrow = 'up' | 'down' | 'stay' | 'king';
  *
  *   round-in-progress → scoring list (Centre Court first, then descending)
  *   between-rounds    → rotation preview list (UP/DOWN/STAY/KING chips)
- *   complete          → compact podium + final standings
  *
  * The operator toolbar (already responsive) stays mounted from DisplayScreen
  * below this component.
  */
 export function MobileDisplay({ event }: { event: EventState }) {
-  if (event.status === 'complete') return <MobileComplete event={event} />;
+
   if (event.status === 'between-rounds' && event.pendingAssignments)
     return <MobileBetween event={event} />;
   return <MobileLive event={event} />;
@@ -208,10 +208,10 @@ function MobileCourtScore({
   }
   const teamA = teams.find((t) => t.id === match.teamAId);
   const teamB = teams.find((t) => t.id === match.teamBId);
-  const decision = decideWinnerLoser(match, tieRule);
+  const decision = isMatchResultEntered(match) ? decideWinnerLoser(match, tieRule) : { winnerId: null, loserId: null, isTied: false };
   const aWin = match.scoreA > match.scoreB || decision.winnerId === match.teamAId;
   const bWin = match.scoreB > match.scoreA || decision.winnerId === match.teamBId;
-  const tied = match.scoreA === match.scoreB && (match.scoreA > 0 || match.scoreB > 0);
+  const tied = match.scoreA === match.scoreB && isMatchResultEntered(match);
 
   return (
     <div className={'mobile-court ' + (isCentre ? 'mobile-court--centre' : '')}>
@@ -224,6 +224,7 @@ function MobileCourtScore({
       </div>
       <MobileTeamRow
         team={teamA}
+        courtName={court.name}
         score={match.scoreA}
         isWinner={aWin}
         isTied={tied && !decision.winnerId}
@@ -231,6 +232,7 @@ function MobileCourtScore({
       />
       <MobileTeamRow
         team={teamB}
+        courtName={court.name}
         score={match.scoreB}
         isWinner={bWin}
         isTied={tied && !decision.winnerId}
@@ -264,18 +266,21 @@ function MobileCourtScore({
           )}
         </div>
       )}
+      <ConfirmZeroScoreButton match={match} courtName={court.name} />
     </div>
   );
 }
 
 function MobileTeamRow({
   team,
+  courtName,
   score,
   isWinner,
   isTied,
   onIncrement,
 }: {
   team: Team | undefined;
+  courtName: string;
   score: number;
   isWinner: boolean;
   isTied: boolean;
@@ -291,11 +296,15 @@ function MobileTeamRow({
         <button
           className="mobile-score-btn"
           onClick={() => onIncrement(-1)}
-          aria-label="Decrease"
+          aria-label={`Subtract one game for ${team ? teamLabelShort(team) : 'this team'} on ${courtName}`}
+          disabled={score === 0}
         >
           −
         </button>
         <span
+          role="status"
+          aria-live="polite"
+          aria-label={`${team ? teamLabelShort(team) : 'Team'} on ${courtName}, ${score} games`}
           className={
             'mobile-score-value ' +
             (isWinner ? 'winner' : isTied ? 'tied' : '')
@@ -306,7 +315,7 @@ function MobileTeamRow({
         <button
           className="mobile-score-btn"
           onClick={() => onIncrement(1)}
-          aria-label="Increase"
+          aria-label={`Add one game for ${team ? teamLabelShort(team) : 'this team'} on ${courtName}`}
         >
           +
         </button>
@@ -489,120 +498,6 @@ function MobileMovementChip({ arrow }: { arrow: MovementArrow }) {
     <div className={'mobile-movement ' + arrow}>
       <Icon className="icon" />
       <span>{label}</span>
-    </div>
-  );
-}
-
-// ============================================================
-// Complete (podium)
-// ============================================================
-
-function MobileComplete({ event }: { event: EventState }) {
-  const rows = useMemo(
-    () =>
-      leaderboard(event).filter((r) => {
-        const t = event.teams.find((tt) => tt.id === r.teamId);
-        return t?.active;
-      }),
-    [event],
-  );
-  const stats = useMemo(() => nightlyStats(event), [event]);
-  const movements = useMemo(() => rankMovements(event), [event]);
-  const completed = event.rounds.filter((r) => r.completedAt).length;
-
-  const first = rows[0];
-  const second = rows[1];
-  const third = rows[2];
-  const rest = rows.slice(3);
-
-  return (
-    <div className="mobile-display">
-      <header className="mobile-display-header">
-        <div className="mobile-display-header-left">
-          <div className="mobile-display-event">{event.name}</div>
-          <div className="mobile-display-meta">
-            {completed} rounds played · {rows.length} teams
-          </div>
-        </div>
-        <div className="mobile-display-timer" style={{ color: 'var(--gold)' }}>
-          FINAL
-        </div>
-      </header>
-
-      <div className="mobile-display-body">
-        <div className="mobile-podium">
-          {first && (
-            <MobilePodiumRow place="1st" row={first} event={event} highlight />
-          )}
-          {second && <MobilePodiumRow place="2nd" row={second} event={event} />}
-          {third && <MobilePodiumRow place="3rd" row={third} event={event} />}
-        </div>
-
-        {rest.length > 0 && (
-          <div className="mobile-podium-rest">
-            <div className="mobile-podium-rest-head">Rest of the field</div>
-            {rest.map((row, idx) => (
-              <div key={row.teamId} className="mobile-standings-row">
-                <span className="rank">{idx + 4}</span>
-                <span className="name">
-                  <RankMovement movement={movements.get(row.teamId)} />
-                  <span className="mobile-standings-name-col">
-                    <span className="mobile-standings-team">{teamNameFor(event, row.teamId)}</span>
-                    <GamesLine row={row} className="mobile-standings-games" />
-                  </span>
-                </span>
-                <span className="wl">
-                  {row.wins}W-{row.losses}L
-                </span>
-                <span className="pts">{row.total}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {stats.length > 0 && (
-          <div className="mobile-stats">
-            <div className="mobile-stats-head">Nightly stats</div>
-            {stats.map((s) => (
-              <div key={s.label} className="mobile-stat">
-                <div className="mobile-stat-label">{s.label}</div>
-                <div className="mobile-stat-value">{s.value}</div>
-                {s.detail && <div className="mobile-stat-detail">{s.detail}</div>}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function MobilePodiumRow({
-  place,
-  row,
-  event,
-  highlight,
-}: {
-  place: '1st' | '2nd' | '3rd';
-  row: ReturnType<typeof leaderboard>[number];
-  event: EventState;
-  highlight?: boolean;
-}) {
-  const team = event.teams.find((t) => t.id === row.teamId);
-  return (
-    <div className={'mobile-podium-row ' + (highlight ? 'mobile-podium-row--first' : '')}>
-      <span className="place">{place}</span>
-      {team && <TeamAvatars players={team.players} size="sm" />}
-      <div className="info">
-        <div className="name">
-          {highlight && <Icons.Crown className="icon" />}
-          {team ? teamLabelShort(team) : teamNameFor(event, row.teamId)}
-        </div>
-        <div className="meta">
-          {row.wins}W-{row.losses}L
-        </div>
-      </div>
-      <div className="pts">{row.total}</div>
     </div>
   );
 }

@@ -91,6 +91,8 @@ export async function runSmoke(runtime) {
   const deleteIntent = { action: 'delete', operationId: randomUUID(), tournamentId };
   const deleted = await ownerCall(tokenA, deleteIntent); assert(deleted.response.ok && deleted.body.status === 'applied', 'Tournament delete failed.');
   const replayedDelete = await ownerCall(tokenA, deleteIntent); assert(replayedDelete.body.status === 'replayed', 'Exact delete retry did not replay.');
+  const signupAfterDeletion = await publicCall(slug, signupA);
+  assert(signupAfterDeletion.response.status === 410 && signupAfterDeletion.body.code === 'EVENT_DELETED', 'Deleted Tournament signup was reported as successful.');
   const resurrect = await ownerCall(tokenA, { ...createIntent, operationId: randomUUID() });
   assert(!resurrect.response.ok && resurrect.body.code === 'TOURNAMENT_DELETED', 'A tombstoned Tournament was recreated.');
 }

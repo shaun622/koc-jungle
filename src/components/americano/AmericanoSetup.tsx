@@ -4,6 +4,7 @@ import { AuthModal } from '@/components/AuthModal';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Icons } from '@/components/Icons';
 import { RosterShareModal } from '@/components/RosterShareModal';
+import { SignupSoloPairing } from '@/components/SignupSoloPairing';
 import { useAuth } from '@/hooks/useAuth';
 import { hasExactRotatingCycle } from '@/logic/americanoV2/fixtures';
 import {
@@ -760,6 +761,11 @@ export function AmericanoSetup({ event }: { event: AmericanoEventStateV2 }) {
         </div>
         <div className="button-row"><button className="btn primary" disabled={busy} onClick={() => void publish()}>{signup ? 'Update sign-up page' : 'Publish sign-up page'}</button>{signup && <button className="btn" disabled={busy || Boolean(signup.cancelledAt)} onClick={() => void setSignupOpen(!signup.isOpen)}>{signup.isOpen ? 'Close registrations' : 'Open registrations'}</button>}{signup && <button className="btn" disabled={busy} onClick={() => setShareOpen(true)}>Share roster</button>}{signup && <button className="btn danger" disabled={busy || Boolean(signup.cancelledAt)} onClick={() => setConfirmCancel(true)}>Cancel event</button>}<button className="btn danger" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete event</button></div>
         {signup && <span className="americano-live-status">{confirmed.length}/{signup.capacity.value} confirmed · {waiting.length} waiting</span>}
+        {signup && mode === 'fixed' && event.status === 'setup' && !signup.cancelledAt && <SignupSoloPairing key={signup.id} signupEventId={signup.id} onPaired={async (result) => {
+          if (!result.snapshot) throw new Error('Refresh the event to load the paired roster.');
+          await applyOwner({ status: 'applied', requestId: result.requestId, committedEventRevision: result.snapshot.event.revision, snapshot: result.snapshot });
+          setMessage('The solo requests are now one pair.');
+        }} />}
       </section>
 
       <section ref={previewSectionRef} tabIndex={-1} aria-labelledby="americano-schedule-heading" className="setup-panel americano-preview-card">

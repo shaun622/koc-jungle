@@ -14,6 +14,8 @@ import { AmericanoLeaderboard } from '@/components/americano/AmericanoLeaderboar
 import { AmericanoLeaderboardV3 } from '@/components/americano/AmericanoLeaderboardV3';
 import { computeAmericanoStandingsV3 } from '@/logic/americanoV3/standings';
 import { isAmericanoEventV2, isAmericanoEventV3, type VersionedEventState } from '@/logic/eventVersions';
+import { KOC_RANKING_ORDER } from '@/logic/kocRules';
+import { hasCompletedResults } from '@/logic/scoring';
 
 function LegacyLeaderboardScreen() {
   const event = useEventStore((s) => s.event);
@@ -27,6 +29,9 @@ function LegacyLeaderboardScreen() {
 
   if (!event) {
     return <p style={{ padding: 24, color: 'var(--text-2)' }}>No event.</p>;
+  }
+  if (event.status === 'complete' && !hasCompletedResults(event)) {
+    return <p className="lbfull" role="status">No results recorded. No scored rounds were completed.</p>;
   }
   const rows = leaderboard(event).filter((r) => {
     const team = event.teams.find((t) => t.id === r.teamId);
@@ -67,6 +72,7 @@ function LegacyLeaderboardScreen() {
           )}
         </div>
       </div>
+      <p className="qual-sub">{KOC_RANKING_ORDER}</p>
       <div className="lbfull-table">
         <div className="lbfull-header">
           <span>RANK</span>
@@ -202,6 +208,7 @@ function TeamHistoryModal({ teamId, onClose }: { teamId: string; onClose: () => 
   const history = teamMatchHistory(event, teamId);
   const teamName = teamNameFor(event, teamId);
   const points = teamPointsBreakdown(event, teamId);
+  const standing = leaderboard(event).find((row) => row.teamId === teamId);
   const wins = history.filter((h) => h.won).length;
   const losses = history.filter((h) => !h.won && !h.tied).length;
 
@@ -228,6 +235,13 @@ function TeamHistoryModal({ teamId, onClose }: { teamId: string; onClose: () => 
             <Icons.Close className="icon" />
           </button>
         </div>
+
+        {standing && <section aria-label="Ranking explanation">
+          <h3>Why this rank?</h3>
+          <p>{KOC_RANKING_ORDER}</p>
+          <p>{standing.total} points · {standing.gamesFor - standing.gamesAgainst > 0 ? '+' : ''}{standing.gamesFor - standing.gamesAgainst} game difference · {standing.gamesFor} games won · {standing.qualifierScore} qualifier points · {teamName}</p>
+          {points.adjustment !== 0 && <p>The points total includes an organizer adjustment of {points.adjustment > 0 ? '+' : ''}{points.adjustment}.</p>}
+        </section>}
 
         {history.length === 0 ? (
           <p style={{ color: 'var(--text-2)' }}>No completed rounds yet.</p>

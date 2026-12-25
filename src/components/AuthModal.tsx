@@ -9,7 +9,6 @@
 
 import { useState } from 'react';
 import { useAuth } from '@/hooks/useAuth';
-import { stopCloudSync } from '@/store/cloudSync';
 import { useEntitlementsStore, trialDaysRemaining } from '@/store/entitlements';
 import { isIAPAvailable, restorePurchases } from '@/lib/iap';
 import { openUrl } from '@/lib/browser';
@@ -152,9 +151,6 @@ export function AuthModal({ onClose, initialError }: { onClose: () => void; init
           onConfirm={async () => {
             setErr(null);
             setBusy(true);
-            // Stop sync first so a late upload can't recreate a row after
-            // the account is gone.
-            stopCloudSync();
             const res = await auth.deleteAccount();
             setBusy(false);
             setConfirmDelete(false);

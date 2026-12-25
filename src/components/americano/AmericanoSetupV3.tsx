@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
+import { useUpdateGuard } from '@/hooks/useUpdateGuard';
 import { applyExternalEventToActiveFacade, saveEventToLocalCatalog, useEventStore } from '@/store/eventStore';
 import { flushCloudEvent } from '@/store/cloudSync';
 import { isAmericanoEventV3 } from '@/logic/eventVersions';
 import { eventRoute } from '@/lib/eventRoutes';
 import { getOrganizerSignupV3, type SignupSnapshotV3 } from '@/lib/americanoV2';
+import { SignupSoloPairing } from '@/components/SignupSoloPairing';
+import { parseEventState } from '@/utils/eventSchema';
 import { saveAmericanoConfigV3, saveAmericanoEventV3, saveAmericanoSignupV3, startAmericanoV3 } from '@/lib/americanoV3';
 import { buildSignupUrl, defaultSignupAccountSlug } from '@/lib/signups';
 import { americanoRulesSummaryV3, matchScoringLabelV3 } from '@/logic/americanoV3/labels';
@@ -83,6 +86,13 @@ export function AmericanoSetupV3({ event }: { event: AmericanoEventStateV3 }) {
   const entrants = fixed ? event.teams.filter((team) => team.active) : event.participants.filter((player) => player.active);
   const capacity = event.courts.length * (fixed ? 2 : 4);
   const scoring = configDraft.scoring;
+  useUpdateGuard(busy ? 'Wait for the event operation to finish before refreshing.'
+    : playerName || teamName || playerOne || playerTwo ? 'Add or clear the entrant you are entering before refreshing.'
+      : JSON.stringify(configDraft) !== JSON.stringify(event.formatConfig)
+        || (scoring.kind === 'rally' && pointsDraft !== String(scoring.pointsPerMatch))
+        || (scoring.kind === 'traditional' && scoring.preset === 'custom' && JSON.stringify(customRuleDraft) !== JSON.stringify(scoring.rule))
+        || (configDraft.scheduleKind === 'custom' && roundDraft !== String(configDraft.customRounds))
+        ? 'Save the event rules you are editing before refreshing.' : null);
   const presetOptions = useMemo(() => Object.entries(AMERICANO_V3_TRADITIONAL_PRESETS) as Array<[Exclude<TraditionalPresetKey, 'custom'>, (typeof AMERICANO_V3_TRADITIONAL_PRESETS)[Exclude<TraditionalPresetKey, 'custom'>]]>, []);
 
   function commit(next: AmericanoEventStateV3) {
@@ -376,7 +386,7 @@ export function AmericanoSetupV3({ event }: { event: AmericanoEventStateV3 }) {
     <section className="amv3-panel amv3-signup-panel">
       <header><h2>Public sign-up</h2><p>Publish or update the registration page. The live event uses its confirmed roster as the source of truth.</p></header>
       <div className="amv3-fields">
-        <label><span>Page address name</span><input value={signupDraft.accountSlug} onChange={(e) => setSignupDraft((draft) => ({ ...draft, accountSlug: e.target.value }))} /></label>
+        <label><span>Page address name</span><input value={signupDraft.accountSlug} disabled={Boolean(signup)} onChange={(e) => setSignupDraft((draft) => ({ ...draft, accountSlug: e.target.value }))} /></label>
         <label><span>Event title</span><input value={signupDraft.title} onChange={(e) => setSignupDraft((draft) => ({ ...draft, title: e.target.value }))} /></label>
         <label><span>Venue</span><input value={signupDraft.venue} onChange={(e) => setSignupDraft((draft) => ({ ...draft, venue: e.target.value }))} /></label>
         <label><span>Starts</span><input type="datetime-local" value={signupDraft.startsAt} onChange={(e) => setSignupDraft((draft) => ({ ...draft, startsAt: e.target.value }))} /></label>
@@ -389,6 +399,13 @@ export function AmericanoSetupV3({ event }: { event: AmericanoEventStateV3 }) {
         <label><span>Prizes & extras</span><textarea value={signupDraft.prizes} onChange={(e) => setSignupDraft((draft) => ({ ...draft, prizes: e.target.value }))} /></label>
       </div>
       {signup && <p className="amv3-help">Published page: <a href={buildSignupUrl(signup.eventSlug, signup.accountSlug)} target="_blank" rel="noreferrer">{buildSignupUrl(signup.eventSlug, signup.accountSlug)}</a> · {matchScoringLabelV3(configDraft.scoring)}</p>}
+      {signup && fixed && editable && !signup.cancelledAt && <SignupSoloPairing key={signup.id} signupEventId={signup.id} onPaired={async (result) => {
+        const updated = parseEventState(result.snapshot?.event.state);
+        if (!updated || !isAmericanoEventV3(updated)) throw new Error('Refresh the event to load the paired roster.');
+        await acceptSaved(updated);
+        setSignup(result.snapshot?.signup ?? null);
+        setMessage('The solo requests are now one pair.');
+      }} />}
       <button type="button" className="btn primary" disabled={busy || !auth.cloudEnabled || !auth.user} onClick={() => void publishSignup()}>{busy ? 'Publishing…' : signup ? 'Update sign-up page' : 'Publish sign-up page'}</button>
       {!auth.cloudEnabled && <p className="amv3-help">Sign in with cloud sync enabled to publish online. Local testing remains available without publishing.</p>}
     </section>

@@ -172,7 +172,7 @@ function reachablePartial(a: number, b: number, profile: RuleProfile): boolean {
   return Math.abs(a - b) < 2;
 }
 
-function tiebreakWinner(a: number, b: number, target: number): 'A' | 'B' | null {
+export function tiebreakWinner(a: number, b: number, target: number): 'A' | 'B' | null {
   const high = Math.max(a, b);
   const low = Math.min(a, b);
   const terminal = (high === target && low <= target - 2) || (high > target && high - low === 2);

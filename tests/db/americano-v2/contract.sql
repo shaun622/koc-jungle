@@ -56,8 +56,8 @@ begin
     'id',legacy_id::text,'name','Legacy fixture','createdAt',1,'status','setup','settings','{}'::jsonb,
     'courts','[]'::jsonb,'teams','[]'::jsonb,'rounds','[]'::jsonb,'format','king-of-the-court'
   ));
-  if (select protocol_version from public.events where id=legacy_id)<>1 or (select revision from public.events where id=legacy_id)<>0 then
-    raise exception 'Legacy defaults changed';
+  if (select protocol_version from public.events where id=legacy_id)<>1 or (select revision from public.events where id=legacy_id)<>1 then
+    raise exception 'Legacy protocol or server revision baseline changed';
   end if;
 
   state := jsonb_build_object(
@@ -226,6 +226,10 @@ declare
   public_snapshot jsonb;
   signup_id uuid;
   solo_id uuid;
+  second_solo_id uuid;
+  first_stamp timestamptz;
+  second_stamp timestamptz;
+  pair_reply jsonb;
 begin
   perform set_config('request.jwt.claim.sub',owner_id::text,true);
   perform set_config('request.jwt.claim.role','authenticated',true);
@@ -290,6 +294,38 @@ begin
   if exists(select 1 from jsonb_array_elements(public_snapshot->'registrations') row where row ? 'contact') then
     raise exception 'Fixed public roster leaked contact details';
   end if;
+
+  -- A fresh request is a new admission attempt, never a second slot for the
+  -- exact same normalized pair/contact. Same names with another contact remain
+  -- distinct people and still require organizer review when ambiguous.
+  reply:=public.register_public_pair_v3('fixed-owner',(select event_slug from public.signup_events where id=signup_id),'Renamed duplicate',' E One ','E Two','OVERFLOW@example.invalid','56666666-6666-4666-8666-666666666671');
+  if reply->>'code'<>'ALREADY_REGISTERED' then raise exception 'Exact pair duplicate accepted: %',reply; end if;
+  reply:=public.register_public_pair_v3('fixed-owner',(select event_slug from public.signup_events where id=signup_id),'Reverse duplicate','E Two','E One','overflow@example.invalid','56666666-6666-4666-8666-666666666672');
+  if reply->>'code'<>'ALREADY_REGISTERED' then raise exception 'Reverse pair duplicate accepted: %',reply; end if;
+  reply:=public.register_public_pair_v3('fixed-owner',(select event_slug from public.signup_events where id=signup_id),'Distinct people','E One','E Two','different@example.invalid','56666666-6666-4666-8666-666666666673');
+  if reply->>'status'<>'applied' then raise exception 'Different contact incorrectly rejected: %',reply; end if;
+  reply:=public.register_public_pair_v3('fixed-owner',(select event_slug from public.signup_events where id=signup_id),'Distinct people','E One','E Two','different@example.invalid','56666666-6666-4666-8666-666666666673');
+  if reply->>'status'<>'replayed' then raise exception 'Exact pair retry did not replay: %',reply; end if;
+
+  reply:=public.register_public_single_v3('fixed-owner',(select event_slug from public.signup_events where id=signup_id),'Merge One','merge1@example.invalid','56666666-6666-4666-8666-666666666674');
+  solo_id:=(reply->>'registrationId')::uuid;
+  reply:=public.register_public_single_v3('fixed-owner',(select event_slug from public.signup_events where id=signup_id),'Merge Two','merge2@example.invalid','56666666-6666-4666-8666-666666666675');
+  second_solo_id:=(reply->>'registrationId')::uuid;
+  reply:=public.join_public_single_v3('fixed-owner',(select event_slug from public.signup_events where id=signup_id),solo_id,'Merge Two','merge2@example.invalid','56666666-6666-4666-8666-666666666676');
+  if reply->>'code'<>'ALREADY_REGISTERED' then raise exception 'Public join duplicated an existing solo: %',reply; end if;
+  select updated_at into first_stamp from public.signup_registrations where id=solo_id;
+  select updated_at into second_stamp from public.signup_registrations where id=second_solo_id;
+  perform set_config('request.jwt.claim.sub',owner_id::text,true);
+  pair_reply:=public.organizer_pair_signup_solos(solo_id,second_solo_id,first_stamp,second_stamp,'56666666-6666-4666-8666-666666666677');
+  if pair_reply->>'registrationId'<>solo_id::text or pair_reply#>>'{snapshot,event,id}'<>event_id::text then raise exception 'Owner pairing returned no canonical snapshot: %',pair_reply; end if;
+  if not exists(select 1 from public.signup_registrations where id=solo_id and player_two='Merge Two' and player_two_contact='merge2@example.invalid' and pair_completed_at is not null and status='waitlisted')
+    or not exists(select 1 from public.signup_registrations where id=second_solo_id and status='cancelled') then raise exception 'Owner pairing lost contact, queue or consumed-request history'; end if;
+  reply:=public.organizer_pair_signup_solos(solo_id,second_solo_id,first_stamp,second_stamp,'56666666-6666-4666-8666-666666666677');
+  if reply->>'registrationId'<>solo_id::text then raise exception 'Owner pairing receipt did not replay'; end if;
+  if has_function_privilege('anon','public.organizer_pair_signup_solos(uuid,uuid,timestamptz,timestamptz,uuid)','execute') then raise exception 'Anonymous role can merge requests'; end if;
+  perform set_config('request.jwt.claim.sub','',true);
+  reply:=public.register_public_pair_v3('fixed-owner',(select event_slug from public.signup_events where id=signup_id),'Duplicate joined pair','Merge Two','Merge One','merge2@example.invalid','56666666-6666-4666-8666-666666666678');
+  if reply->>'code'<>'ALREADY_REGISTERED' then raise exception 'Reverse pair with second contact accepted: %',reply; end if;
 end;
 $$;
 
@@ -387,6 +423,47 @@ begin
   end if;
 end;
 $$;
+
+do $$
+declare owner_key uuid:='dddddddd-dddd-4ddd-8ddd-dddddddddddd'; first_key uuid:='d1111111-1111-4111-8111-111111111111'; second_key uuid:='d2222222-2222-4222-8222-222222222222'; issued_slug text; old_friendly text;
+  solo_one uuid; solo_two uuid; stamp_one timestamptz; stamp_two timestamptz; reply jsonb; rejected boolean;
+begin
+  insert into auth.users(id,email) values(owner_key,'stable-links@example.invalid');
+  insert into public.events(id,user_id,state) values(first_key,owner_key,jsonb_build_object('id',first_key::text,'name','KoC solo pairing','status','setup','courts','[]'::jsonb,'teams','[]'::jsonb,'rounds','[]'::jsonb));
+  insert into public.signup_events(id,owner_user_id,source_event_id,account_slug,title,capacity_teams)
+    values(first_key,owner_key,first_key::text,'stable-links','Stable Title',4) returning event_slug,friendly_slug into issued_slug,old_friendly;
+  insert into public.signup_events(id,owner_user_id,source_event_id,account_slug,title,capacity_teams)
+    values(second_key,owner_key,'stable-link-b','stable-links','Stable Title',4);
+  update public.signup_events set title='Changed Title',starts_at='2099-12-01',account_slug='renamed-owner' where id=first_key;
+  if public.get_public_signup_v3('stable-links',issued_slug)#>>'{event,id}'<>first_key::text
+    or public.get_public_signup_v3(null,old_friendly)#>>'{event,id}'<>first_key::text
+    or (select account_slug from public.signup_events where id=first_key)<>'stable-links' then raise exception 'Issued signup link changed identity'; end if;
+  if (select event_slug from public.signup_events where id=second_key)=issued_slug then raise exception 'Duplicate event stole existing link'; end if;
+  perform set_config('request.jwt.claim.sub','',true);
+  reply:=public.register_public_team_v2('stable-links',issued_slug,'','KoC One','','koc1@example.invalid','d3333333-3333-4333-8333-333333333331','first-solo');
+  solo_one:=(reply->>'registrationId')::uuid;
+  reply:=public.register_public_team_v2('stable-links',issued_slug,'','KoC Two','','koc2@example.invalid','d3333333-3333-4333-8333-333333333332','second-solo');
+  solo_two:=(reply->>'registrationId')::uuid;
+  select updated_at into stamp_one from public.signup_registrations where id=solo_one;
+  select updated_at into stamp_two from public.signup_registrations where id=solo_two;
+  perform set_config('request.jwt.claim.sub','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',true);
+  rejected:=false;
+  begin
+    perform public.organizer_pair_signup_solos(solo_one,solo_two,stamp_one,stamp_two,'d3333333-3333-4333-8333-333333333333');
+  exception when others then rejected:=true; end;
+  if not rejected then raise exception 'A different owner paired the requests'; end if;
+  perform set_config('request.jwt.claim.sub',owner_key::text,true);
+  rejected:=false;
+  begin
+    perform public.organizer_pair_signup_solos(solo_one,solo_two,stamp_one-interval '1 second',stamp_two,'d3333333-3333-4333-8333-333333333333');
+  exception when others then rejected:=true; end;
+  if not rejected then raise exception 'Stale solo pairing was accepted'; end if;
+  reply:=public.organizer_pair_signup_solos(solo_one,solo_two,stamp_one,stamp_two,'d3333333-3333-4333-8333-333333333333');
+  if not exists(select 1 from public.signup_registrations where id=solo_one and status='confirmed' and player_two='KoC Two' and player_two_contact='koc2@example.invalid')
+    or (select count(*) from public.signup_registrations where signup_event_id=first_key and status<>'cancelled')<>1 then raise exception 'KoC pairing did not create exactly one confirmed pair'; end if;
+  if not exists(select 1 from jsonb_array_elements(public.get_public_signup_v3('stable-links',issued_slug)->'registrations') row
+    where row->>'id'=solo_one::text and row->'pairedFromRegistrationIds' ? solo_two::text and not(row ? 'contact')) then raise exception 'Paired solo redirect or public contact redaction failed'; end if;
+end $$;
 
 select 'Americano v2 migration and RPC contract passed' as result;
 

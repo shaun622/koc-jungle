@@ -71,6 +71,21 @@ afterEach(async () => {
 });
 
 describe('quiet production scoreboard controls', () => {
+  it('blocks round end for an untouched court and requires explicit confirmation of a played zero score', () => {
+    const event = liveEvent(2);
+    event.settings.tieRule = 'team-a-wins';
+    event.rounds[0].matches[1] = { ...event.rounds[0].matches[1], scoreA: 0, scoreB: 0, resultEntered: false };
+    show(event);
+    expect(screen.getByRole('button', { name: 'End round' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm played 0–0 on Centre Court' }));
+    expect(screen.getByRole('button', { name: 'End round' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'End round' }));
+    expect(useEventStore.getState().event?.status).toBe('round-in-progress');
+    expect(useEventStore.getState().event?.rounds).toHaveLength(2);
+    expect(useEventStore.getState().event?.rounds[0].completedAt).toBeDefined();
+    expect(useEventStore.getState().event?.rounds[0].matches[1].resultEntered).toBe(true);
+  });
+
   it.each([3, 7, 8])('retains a named increase and decrease control for every team on %i courts, including Centre Court', (courtCount) => {
     const event = liveEvent(courtCount);
     const { container } = show(event);

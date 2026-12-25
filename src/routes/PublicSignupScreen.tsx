@@ -77,6 +77,7 @@ export function PublicSignupScreen() {
     kind: 'solo' | 'pair' | 'joined' | 'player';
     refreshVersionAtSubmit: number;
     missing?: boolean;
+    pairLabel?: string;
   } | null>(null);
   const [showAllTeams, setShowAllTeams] = useState(false);
   const [signupMode, setSignupMode] = useState<'pair' | 'solo'>('pair');
@@ -186,10 +187,15 @@ export function PublicSignupScreen() {
 
   useEffect(() => {
     if (!result || refreshVersion <= result.refreshVersionAtSubmit) return;
-    const current = data?.registrations.find((registration) => registration.id === result.registrationId);
+    const current = data?.registrations.find((registration) => registration.id === result.registrationId
+      || registration.pairedFromRegistrationIds?.includes(result.registrationId));
     if (current) {
-      if (current.status !== result.status || current.position !== result.position || result.missing) {
-        setResult({ ...result, status: current.status as typeof result.status, position: current.position, missing: false });
+      const kind = result.kind === 'player' ? 'player' : isCompletePair(current)
+        ? result.kind === 'solo' ? 'pair' : result.kind
+        : 'solo';
+      const pairLabel = isCompletePair(current) ? `${current.playerOne} & ${current.playerTwo}` : undefined;
+      if (current.id !== result.registrationId || current.status !== result.status || current.position !== result.position || result.missing || kind !== result.kind || pairLabel !== result.pairLabel) {
+        setResult({ ...result, registrationId: current.id, kind, pairLabel, status: current.status as typeof result.status, position: current.position, missing: false });
       }
     } else if (!result.missing) {
       setResult({ ...result, missing: true });
@@ -605,10 +611,14 @@ export function PublicSignupScreen() {
                 </button>
                 <button className="btn ghost full" type="button" disabled={submitting} onClick={() => setJoinTarget(null)}>Back</button>
                 <p className="signup-public-private">You will become a pair. Your contact is visible only to the organiser.</p>
+                <p className="signup-public-private">Already on the partner list? Ask the organiser to pair both solo requests after you have agreed to play together.</p>
+                {contactHref && <a className="btn full" href={contactHref} target="_blank" rel="noreferrer">Ask organiser to pair us</a>}
               </div>
             </>
           ) : result ? (
             <div className={'signup-public-result ' + result.status}>
+              <p>{data.event.title} · {formatEventDateTime(data.event.startsAt, data.event.timeZone)}{data.event.venue ? ` · ${data.event.venue}` : ''}</p>
+              {result.pairLabel && <strong>{result.pairLabel}</strong>}
               <span>{result.kind === 'solo' || result.status === 'confirmed' ? '✓' : result.position}</span>
               <h2>{result.missing
                 ? 'No longer on the live list'

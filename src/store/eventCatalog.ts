@@ -28,6 +28,8 @@ export interface EventCatalogState {
   events: EventCatalogMetadata[];
   activeEventId: string | null;
   hydrated: boolean;
+  unreadableIds: string[];
+  legacyWarning: string | null;
   lastError: string | null;
 
   initialize: () => Promise<void>;
@@ -113,12 +115,19 @@ export function parseLegacyStoredEvent(raw: string | null | undefined): EventSta
   }
 }
 
-function readLegacyEvent(storage: Storage | undefined): EventState | null {
+export function readLegacyBackup(storage: Storage | undefined) {
   try {
-    return parseLegacyStoredEvent(storage?.getItem(LEGACY_EVENT_STORAGE_KEY));
+    if (!storage) throw new Error('Storage unavailable');
+    const raw = storage.getItem(LEGACY_EVENT_STORAGE_KEY);
+    if (raw == null) return { event: null, warning: null };
+    const parsed = JSON.parse(raw);
+    if (parsed?.state?.event === null || parsed?.event === null) return { event: null, warning: null };
+    const event = parseLegacyStoredEvent(raw);
+    if (event) return { event, warning: null };
   } catch {
-    return null;
+    // Keep the source bytes and allow the rest of the library to open.
   }
+  return { event: null, warning: 'An older backup could not be read. Keep this device’s data and check storage access before retrying.' };
 }
 
 function nextActiveId(events: EventCatalogMetadata[], excludedId?: string): string | null {
@@ -134,8 +143,9 @@ export function createEventCatalogStore(
 
   return create<EventCatalogState>((set, get) => {
     const refreshFromRepository = async (): Promise<EventCatalogRecord[]> => {
-      const records = await repository.list();
-      set({ events: metadataFromRecords(records), lastError: null });
+      const unreadableIds: string[] = [];
+      const records = await repository.list(id => unreadableIds.push(id));
+      set({ events: metadataFromRecords(records), unreadableIds, lastError: null });
       return records;
     };
 
@@ -145,11 +155,14 @@ export function createEventCatalogStore(
 
       initializePromise = (async () => {
         try {
-          let records = await repository.list();
+          const unreadableIds: string[] = [];
+          let records = await repository.list(id => unreadableIds.push(id));
+          const backup = readLegacyBackup(pointerStorage);
           const legacyEvent = hasImportedLegacyEvent(pointerStorage)
             ? null
-            : readLegacyEvent(pointerStorage);
-          if (legacyEvent && !records.some((record) => record.id === legacyEvent.id)) {
+            : backup.event;
+          const protectedId = !!legacyEvent && unreadableIds.includes(legacyEvent.id);
+          if (legacyEvent && !protectedId && !records.some((record) => record.id === legacyEvent.id)) {
             const imported: EventCatalogRecord = {
               id: legacyEvent.id,
               state: legacyEvent,
@@ -160,7 +173,7 @@ export function createEventCatalogStore(
             await repository.put(imported);
             records = [...records, imported];
           }
-          markLegacyEventImported(pointerStorage);
+          if (!backup.warning && !protectedId) markLegacyEventImported(pointerStorage);
 
           const requestedActiveId = readActiveId(pointerStorage);
           const activeEventId =
@@ -172,6 +185,8 @@ export function createEventCatalogStore(
           writeActiveId(pointerStorage, activeEventId);
           set({
             events: metadataFromRecords(records),
+            unreadableIds,
+            legacyWarning: backup.warning,
             activeEventId,
             hydrated: true,
             lastError: null,
@@ -192,6 +207,8 @@ export function createEventCatalogStore(
 
     return {
       events: [],
+      unreadableIds: [],
+      legacyWarning: null,
       activeEventId: null,
       hydrated: false,
       lastError: null,
@@ -199,6 +216,11 @@ export function createEventCatalogStore(
       initialize,
 
       async refresh() {
+        if (get().legacyWarning || (get().lastError && !get().events.length)) {
+          set({ hydrated: false });
+          await initialize();
+          return;
+        }
         await ensureInitialized();
         try {
           const records = await refreshFromRepository();

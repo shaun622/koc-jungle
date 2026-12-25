@@ -84,6 +84,8 @@ export function HomeScreen() {
   const tournamentRecords = useTournamentStore(s => s.records);
   const tournaments = ENABLE_TOURNAMENT_V1 ? tournamentRecords : [];
   const catalogError = useEventCatalogStore(s => s.lastError);
+  const unreadable = useEventCatalogStore(s => s.unreadableIds.length);
+  const legacyWarning = useEventCatalogStore(s => s.legacyWarning);
   const hydrated = useEventCatalogStore(s => s.hydrated);
   const navigate = useNavigate();
   const auth = useAuth();
@@ -260,6 +262,13 @@ export function HomeScreen() {
       <div className="ed-body">
         <div className="ed-heading"><div><p>{firstName ? `Good to see you, ${firstName}.` : 'Your club. Your court.'}</p><h1>Events</h1><p>Organise padel. Build your community.</p></div><button className="btn primary" onClick={() => setCreateOpen(true)}><Icons.Plus className="icon" />Create event</button></div>
         {catalogError && <div className="signup-message error" role="alert">{catalogError}</div>}
+        {!!(unreadable || legacyWarning || catalogError) && (
+          <div className="signup-message" role="status">
+            {legacyWarning && <p>{legacyWarning}</p>}
+            {unreadable > 0 && <p>{unreadable} {unreadable === 1 ? 'event needs' : 'events need'} attention. The original data is still on this device. Update the app and retry.</p>}
+            <button className="btn" onClick={() => void useEventCatalogStore.getState().refresh().catch(() => {})}>Retry library</button>
+          </div>
+        )}
         {message && <p className="ed-notice" role="status">{message}</p>}
         {featured && <article className="ed-feature">
           <div className="ed-feature-main"><p className="ed-feature-label">{RUNNING_STATUSES.has(featured.status) ? 'Event in progress' : 'Next event'}</p>
@@ -277,7 +286,7 @@ export function HomeScreen() {
             <div className="ed-event-date">{dateLabel(event)}</div><div className="ed-event-venue"><MapPin/>{event.venue || 'Venue not set'}</div><div className="ed-event-capacity"><span>{event.teamCount ?? 0} / {event.teamCapacity ?? 0}</span><Capacity event={event}/></div><span className={'ed-status ' + (RUNNING_STATUSES.has(event.status) ? 'live' : libraryFilterFor(event))}>{statusSummary(event)}</span>
             <div className="ed-row-actions"><button className="btn" onClick={() => void openEvent(event.id)}>{filter === 'hidden' ? 'Restore & open' : event.status === 'complete' ? 'Results' : 'View'}</button><details className="ed-row-menu" onKeyDown={e => { if (e.key === 'Escape') e.currentTarget.open = false; }}><summary aria-label={`Options for ${event.name}`}><MoreHorizontal /></summary><div><button onClick={() => void openEvent(event.id)}>{cardActionLabel(event.status,filter === 'hidden')}</button>{event.signupState !== 'unpublished' && <button disabled={copying !== null} onClick={() => void copyLink(event)}>Copy sign-up link</button>}<button onClick={() => void setArchived(event.id,filter !== 'hidden')}>{filter === 'hidden' ? 'Restore' : 'Hide on this device'}</button><button className="ed-danger" onClick={() => setDeleteTarget(event)}>Delete competition</button></div></details></div>
           </article>)}</div>
-          {shown.length === 0 && <div className="ed-empty"><h2>{!hydrated ? 'Loading your events…' : query ? 'No matching events' : events.length === 0 ? 'Your next great game starts here.' : `No ${filter} events`}</h2><p>{query ? 'Try a different name or venue.' : events.length === 0 ? 'Create a competition, share your sign-up link, and run it from your iPad.' : 'Choose another tab to see your other competitions.'}</p>{events.length === 0 && hydrated && <button className="btn primary" onClick={() => setCreateOpen(true)}>Create your first event</button>}</div>}
+          {shown.length === 0 && !(events.length === 0 && (unreadable || catalogError || legacyWarning)) && <div className="ed-empty"><h2>{!hydrated ? 'Loading your events…' : query ? 'No matching events' : events.length === 0 ? 'Your next great game starts here.' : `No ${filter} events`}</h2><p>{query ? 'Try a different name or venue.' : events.length === 0 ? 'Create a competition, share your sign-up link, and run it from your iPad.' : 'Choose another tab to see your other competitions.'}</p>{events.length === 0 && hydrated && <button className="btn primary" onClick={() => setCreateOpen(true)}>Create your first event</button>}</div>}
         </section>
         {tournaments.length > 0 && <section className="ed-library tv1-home-library" aria-label="Flexible tournaments"><div className="ed-toolbar"><div><p className="eyebrow">FLEXIBLE TOURNAMENT DESK</p><h2>Tournaments</h2></div></div><div className="ed-event-list">{tournaments.map((record) => { const tournament = record.projected; const division = tournament.divisions[0]; const confirmed = tournament.entries.filter((entry) => entry.admission === 'confirmed').length; const base = record.mode === 'demo' ? '/tournament-demo' : '/tournaments'; return <article className="ed-event-row" key={record.tournamentId}><div className="ed-event-name"><div className="ed-event-icon"><Icons.Trophy className="icon"/></div><div><h2>{tournament.meta.title}</h2><span>{record.mode === 'demo' ? 'Local demo' : 'Flexible tournament'} · {tournament.lifecycle}</span></div></div><div className="ed-event-date">{tournament.meta.startsAt ? new Date(tournament.meta.startsAt).toLocaleString() : 'Date not set'}</div><div className="ed-event-venue"><MapPin/>{tournament.meta.venue || 'Venue not set'}</div><div className="ed-event-capacity"><span>{confirmed} / {division?.capacity ?? 0}</span></div><span className={`ed-status ${tournament.lifecycle === 'live' ? 'live' : 'drafts'}`}>{record.remoteStatus === 'conflict' ? 'Recovery needed' : tournament.lifecycle}</span><div className="ed-row-actions"><button className="btn" onClick={() => navigate(`${base}/${record.tournamentId}/${tournament.lifecycle === 'live' ? 'desk' : 'setup'}`)}>Open desk</button></div></article>; })}</div></section>}
         <footer className="ed-footer"><button onClick={() => navigate('/help')}>Help & guides</button><a href="/privacy/" target="_blank" rel="noreferrer">Privacy</a><a href="/terms/" target="_blank" rel="noreferrer">Terms</a><span>Score on iPad. Follow on TV.</span></footer>

@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 const base='http://127.0.0.1:4181';
-const browser=await chromium.launch({channel:'msedge',headless:true});
+const browser=await chromium.launch({channel:process.env.KOC_BROWSER_CHANNEL || 'msedge',headless:true});
 await mkdir('screenshots/appearance',{recursive:true});
 const errors=[];const results=[];
 try{
@@ -30,7 +30,19 @@ try{
     });
     results.push({device,screen,theme,...result});
     if(device==='portrait-ipad'&&screen==='display')assert.equal(await page.locator('.mobile-court').count(),3,'Portrait tablets use readable court cards');
-    if(screen==='complete'&&width>=1180)assert(await page.locator('.display-canvas .tv-complete').evaluate(canvas=>[...canvas.querySelectorAll('.tv-podium-block,.nightly-stat')].every(card=>card.getBoundingClientRect().bottom<=canvas.getBoundingClientRect().bottom+1)),'Podium and awards must fit above the toolbar');
+    if(screen==='complete'){
+     assert.equal(await page.locator('.kc-pairs li').count(),3,'Show all three pairs');
+     assert.equal(await page.locator('.kc-table tbody tr').count(),6,'Show the complete field');
+     if(width>=1180)assert(await page.locator('.kc-final').evaluate(canvas=>{
+      const stage=canvas.querySelector('.kc-stage').getBoundingClientRect();
+      const table=canvas.querySelector('.kc-scroll');
+      return table.getBoundingClientRect().right<=stage.left && table.scrollHeight<=table.clientHeight+1
+        && [...canvas.querySelectorAll('.kc-winner,.kc-pairs')].every(el=>{
+          const box=el.getBoundingClientRect();
+          return box.top>=stage.top && box.bottom<=stage.bottom;
+        });
+     }),'The full table must sit to the left of the visible podium');
+    }
     await page.screenshot({path:`screenshots/appearance/${device}-${screen}-${theme}.png`,fullPage:true});
    }
   }
@@ -58,7 +70,9 @@ try{
  await page.goto(`${base}/scripts/design-check.html?page=display&theme=light`);
  await page.locator('.tv-centre-score').first().waitFor();
  const before=await page.evaluate(async()=>JSON.stringify((await import('/src/store/eventStore.ts')).useEventStore.getState().event));
+ await page.locator('.display-toolbar').getByRole('button',{name:'Menu',exact:true}).click();
  await page.getByRole('button',{name:'Dark',exact:true}).click();
+ await page.keyboard.press('Escape');
  const after=await page.evaluate(async()=>JSON.stringify((await import('/src/store/eventStore.ts')).useEventStore.getState().event));
  assert.equal(after,before,'Theme changes must not change event data');
  const score=page.locator('.tv-centre-score').first();const original=Number(await score.textContent());

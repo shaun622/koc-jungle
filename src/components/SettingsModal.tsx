@@ -8,13 +8,7 @@ import { formatVoiceLabel, isEnglishVoice, pickDefaultVoice } from '@/utils/voic
 import { useThemeStore, type ThemePreference } from '@/store/theme';
 import { Icons } from './Icons';
 import { Portal } from './Portal';
-
-const TIE_RULE_LABELS: Record<TieRule, string> = {
-  'operator-decides': 'Operator nominates winner',
-  'team-a-wins': 'Team A wins',
-  'split-points': 'Split points',
-  replay: 'Replay match',
-};
+import { isKocTieRuleLocked, SUPPORTED_TIE_RULES, TIE_RULE_LABELS } from '@/logic/kocRules';
 
 interface Props {
   open: boolean;
@@ -38,6 +32,10 @@ export function SettingsModal({ open, onClose }: Props) {
 
   if (!open || !event) return null;
   const s = event.settings;
+  const tieRuleLocked = isKocTieRuleLocked(event);
+  const tieOptions: TieRule[] = s.tieRule === 'split-points'
+    ? ['split-points', ...(tieRuleLocked ? ['operator-decides'] as const : SUPPORTED_TIE_RULES)]
+    : [...SUPPORTED_TIE_RULES];
 
   return (
     <Portal>
@@ -77,10 +75,13 @@ export function SettingsModal({ open, onClose }: Props) {
           <SelectRow
             label="Tie rule"
             value={s.tieRule}
-            options={Object.keys(TIE_RULE_LABELS) as TieRule[]}
+            options={tieOptions}
+            disabled={tieRuleLocked && s.tieRule !== 'split-points'}
             optionLabel={(v) => TIE_RULE_LABELS[v]}
             onCommit={(v) => updateSettings({ tieRule: v })}
           />
+          {s.tieRule === 'split-points' && <p role="status">Split points has been retired. Choose operator decisions to continue. Historical results stay unchanged.</p>}
+          {tieRuleLocked && <p className="settings-row-hint">The tie rule is fixed after main play starts. Completed results retain their original rule.</p>}
           <DurationRow
             label="Warning flash at"
             valueMs={s.warningAtMs}
@@ -233,8 +234,8 @@ function NumberRow({
         onChange={(e) => setText(e.target.value)}
         onFocus={(e) => e.currentTarget.select()}
         onBlur={() => {
-          const n = parseInt(text, 10);
-          if (!Number.isNaN(n) && n >= min && n <= max) {
+          const n = Number(text);
+          if (text.trim() && Number.isInteger(n) && n >= min && n <= max) {
             onCommit(n);
             setText(String(n));
           } else {
@@ -256,12 +257,14 @@ function SelectRow<T extends string>({
   options,
   optionLabel,
   onCommit,
+  disabled,
 }: {
   label: string;
   value: T;
   options: T[];
   optionLabel: (v: T) => string;
   onCommit: (v: T) => void;
+  disabled?: boolean;
 }) {
   return (
     <label className="settings-row">
@@ -269,12 +272,13 @@ function SelectRow<T extends string>({
         <span>{label}</span>
       </div>
       <select
+        disabled={disabled}
         className="setup-input"
         value={value}
         onChange={(e) => onCommit(e.target.value as T)}
       >
         {options.map((o) => (
-          <option key={o} value={o}>
+          <option key={o} value={o} disabled={o === 'split-points'}>
             {optionLabel(o)}
           </option>
         ))}
@@ -302,6 +306,7 @@ function ToggleRow({
       </div>
       <button
         type="button"
+        aria-label={label}
         className={'settings-toggle ' + (value ? 'on' : '')}
         onClick={() => onCommit(!value)}
         aria-pressed={value}
@@ -339,6 +344,7 @@ function VoiceRow({
       </div>
       <div className="settings-voice-controls">
         <select
+          aria-label="Announcement voice"
           className="setup-input"
           value={valueUri ?? ''}
           onChange={(e) => onCommit(e.target.value || undefined)}

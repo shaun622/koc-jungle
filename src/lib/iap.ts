@@ -48,67 +48,118 @@ interface RevenueCatPackage {
 
 let cachedOfferings: RevenueCatOffering | null = null;
 
-// Identity state. RevenueCat must be configured before logIn/logOut can be
-// called, but Supabase auth can resolve either side of that, so we track
-// readiness and stash a pending id to apply once configure() completes.
+// The native SDK has one mutable identity. Serialize all customer operations
+// and invalidate their results immediately when the desired identity changes.
+type PurchasesSdk = typeof import('@revenuecat/purchases-capacitor')['Purchases'];
 let configured = false;
-let pendingAppUserId: string | null = null;
-let currentAppUserId: string | null = null;
+let desired: string | null | undefined;
+let generation = 0;
+let readyGeneration = -1;
+let tail = Promise.resolve();
+let boot: Promise<void> | undefined;
 
-/**
- * Configure the SDK + subscribe to customer-info updates so the
- * entitlements store reflects whatever RevenueCat says is active.
- * Call once at app boot from main.tsx (after the Zustand store is
- * ready). No-op on web.
- */
+function enqueue<T>(operation: () => Promise<T>): Promise<T> {
+  const result = tail.then(operation);
+  tail = result.then(() => {}, () => {});
+  return result;
+}
+
+async function reconcile(sdk: PurchasesSdk, ticket: number) {
+  if (ticket !== generation || desired === undefined) return;
+  try {
+    const result = desired
+      ? await sdk.logIn({ appUserID: desired })
+      : (await sdk.isAnonymous()).isAnonymous
+        ? await sdk.getCustomerInfo()
+        : await sdk.logOut();
+    if (ticket !== generation) return;
+    applyCustomerInfo(result.customerInfo);
+    readyGeneration = ticket;
+  } catch {
+    // Remain locked until a subsequent successful reconciliation.
+    console.warn('[iap] Could not verify the billing account.');
+  }
+}
+
 export async function initIAP(): Promise<void> {
   if (!isIAPAvailable()) {
-    // Temporary PWA-only access. Capacitor native builds never enter this
-    // branch, so iOS / Android continue to require RevenueCat entitlement.
     useEntitlementsStore.getState().setPro(true);
     return;
   }
-  const { Purchases, LOG_LEVEL } = await import('@revenuecat/purchases-capacitor');
-  const platform = Capacitor.getPlatform();
-  const apiKey =
-    platform === 'ios'
+  if (boot) return boot;
+  useEntitlementsStore.getState().setPro(false);
+  boot = enqueue(async () => {
+    const { Purchases, LOG_LEVEL } = await import('@revenuecat/purchases-capacitor');
+    const apiKey = Capacitor.getPlatform() === 'ios'
       ? import.meta.env.VITE_REVENUECAT_PUBLIC_API_KEY_IOS
       : import.meta.env.VITE_REVENUECAT_PUBLIC_API_KEY_ANDROID;
-  if (!apiKey) {
-    console.warn('[iap] no RevenueCat API key configured for', platform);
-    return;
-  }
-  await Purchases.setLogLevel({ level: LOG_LEVEL.WARN });
-  await Purchases.configure({ apiKey });
-  configured = true;
-
-  if (pendingAppUserId) {
-    // The user signed in before the SDK finished configuring; apply that
-    // identity now so entitlements resolve against their account.
-    try {
-      const { customerInfo } = await Purchases.logIn({ appUserID: pendingAppUserId });
-      currentAppUserId = pendingAppUserId;
-      applyCustomerInfo(customerInfo);
-    } catch (err) {
-      console.warn('[iap] deferred logIn failed', err);
+    if (!apiKey) {
+      console.warn('[iap] no RevenueCat API key configured');
+      return;
     }
-    pendingAppUserId = null;
-  } else {
-    // First read of customer info to seed the entitlements store.
-    const { customerInfo } = await Purchases.getCustomerInfo();
-    applyCustomerInfo(customerInfo);
-  }
+    await Purchases.setLogLevel({ level: LOG_LEVEL.WARN });
+    await Purchases.configure({ apiKey });
+    configured = true;
+    await Purchases.addCustomerInfoUpdateListener(() => {
+      // Native callbacks can arrive late and an originalAppUserId can be
+      // an alias. Refetch from the currently reconciled SDK session.
+      const ticket = generation;
+      if (readyGeneration !== ticket) return;
+      void enqueue(async () => {
+        if (ticket !== generation) return;
+        const { customerInfo } = await Purchases.getCustomerInfo();
+        if (ticket === generation) applyCustomerInfo(customerInfo);
+      }).catch(() => console.warn('[iap] Billing refresh failed.'));
+    });
+    await reconcile(Purchases, generation);
+  }).catch(() => {
+    boot = undefined;
+    configured = false;
+    console.warn('[iap] Billing initialization failed.');
+  });
+  return boot;
+}
 
-  // Live updates whenever RevenueCat hears about a purchase / renewal /
-  // cancellation. Note the listener is async-fire-and-forget.
-  Purchases.addCustomerInfoUpdateListener((customerInfo) => {
-    applyCustomerInfo(customerInfo);
+async function identify(id: string | null) {
+  if (!isIAPAvailable()) return;
+  if (desired === id && readyGeneration === generation) return;
+  desired = id;
+  const ticket = ++generation;
+  cachedOfferings = null;
+  useEntitlementsStore.getState().setPro(false);
+  if (!configured) return; // initIAP reconciles the latest auth decision.
+  return enqueue(async () => {
+    const { Purchases } = await import('@revenuecat/purchases-capacitor');
+    await reconcile(Purchases, ticket);
+  });
+}
+
+export async function logInIAP(appUserId: string): Promise<void> {
+  if (appUserId) await identify(appUserId);
+}
+
+export async function logOutIAP(): Promise<void> {
+  await identify(null);
+}
+
+type BillingResult = { ok: boolean; error?: string };
+const accountChanged = { ok: false, error: 'Billing account is changing or unavailable. Verify your account and try again.' };
+
+function withCustomer(operation: (sdk: PurchasesSdk, ticket: number) => Promise<BillingResult>) {
+  const ticket = generation;
+  if (ticket !== readyGeneration) return Promise.resolve(accountChanged);
+  return enqueue(async () => {
+    const { Purchases } = await import('@revenuecat/purchases-capacitor');
+    if (ticket !== generation) return accountChanged;
+    const result = await operation(Purchases, ticket);
+    return ticket === generation ? result : accountChanged;
   });
 }
 
 /** Pre-fetch the offerings so the paywall shows live prices. Safe to call multiple times. */
 export async function fetchOfferings(): Promise<RevenueCatOffering | null> {
   if (!isIAPAvailable()) return null;
+  const ticket = generation;
   if (cachedOfferings) return cachedOfferings;
   const { Purchases } = await import('@revenuecat/purchases-capacitor');
   // Bound the call: a hung getOfferings (the symptom App Review saw while
@@ -119,7 +170,7 @@ export async function fetchOfferings(): Promise<RevenueCatOffering | null> {
     try {
       const result = await Purchases.getOfferings();
       const current = result.current;
-      if (!current) return null;
+      if (!current || ticket !== generation) return null;
       cachedOfferings = {
         monthly: current.monthly ?? undefined,
         annual: current.annual ?? undefined,
@@ -146,87 +197,40 @@ export async function purchasePlan(plan: 'monthly' | 'annual'): Promise<{
       error: 'Open the Padel Tournament Maker app on iOS or Android to subscribe.',
     };
   }
-  const offerings = await fetchOfferings();
-  const pkg = plan === 'monthly' ? offerings?.monthly : offerings?.annual;
-  if (!pkg) {
-    return { ok: false, error: `Couldn't find the ${plan} subscription. Try again in a moment.` };
-  }
-  const { Purchases } = await import('@revenuecat/purchases-capacitor');
-  try {
-    // RevenueCat's PurchasesPackage type has additional internal fields
-    // we don't care about; cast through unknown to satisfy TS.
-    const { customerInfo } = await Purchases.purchasePackage({
-      aPackage: pkg as unknown as Parameters<typeof Purchases.purchasePackage>[0]['aPackage'],
-    });
-    applyCustomerInfo(customerInfo);
-    return { ok: true };
-  } catch (err) {
-    const e = err as { code?: string; message?: string; userCancelled?: boolean };
-    if (e.userCancelled || e.code === '1') {
-      return { ok: false, error: 'Purchase cancelled.' };
+  return withCustomer(async (Purchases, ticket) => {
+    const offerings = await fetchOfferings();
+    if (ticket !== generation) return accountChanged;
+    const pkg = plan === 'monthly' ? offerings?.monthly : offerings?.annual;
+    if (!pkg) {
+      return { ok: false, error: `Couldn't find the ${plan} subscription. Try again in a moment.` };
     }
-    return { ok: false, error: e.message ?? 'Purchase failed.' };
-  }
+    try {
+      const { customerInfo } = await Purchases.purchasePackage({
+        aPackage: pkg as unknown as Parameters<typeof Purchases.purchasePackage>[0]['aPackage'],
+      });
+      if (ticket === generation) applyCustomerInfo(customerInfo);
+      return { ok: true };
+    } catch (err) {
+      const e = err as { code?: string; message?: string; userCancelled?: boolean };
+      if (e.userCancelled || e.code === '1') return { ok: false, error: 'Purchase cancelled.' };
+      return { ok: false, error: e.message ?? 'Purchase failed.' };
+    }
+  });
 }
 
-/** Restore previous purchases for the signed-in Apple / Google account. */
-export async function restorePurchases(): Promise<{ ok: boolean; error?: string }> {
+export async function restorePurchases(): Promise<BillingResult> {
   if (!isIAPAvailable()) {
     return { ok: false, error: 'Restore Purchases works inside the iOS / Android app.' };
   }
-  const { Purchases } = await import('@revenuecat/purchases-capacitor');
-  try {
-    const { customerInfo } = await Purchases.restorePurchases();
-    applyCustomerInfo(customerInfo);
-    return { ok: true };
-  } catch (err) {
-    const e = err as { message?: string };
-    return { ok: false, error: e.message ?? 'Restore failed.' };
-  }
-}
-
-/**
- * Identify the RevenueCat customer with a stable app-level id (the
- * Supabase auth user id). This keeps Pro status attached to the account
- * across devices and, crucially, lets us grant a promotional entitlement
- * by user id from the RevenueCat dashboard (e.g. comp a friend for free).
- * No-op on web. Safe to call before configure() finishes; the id is
- * applied once the SDK is ready.
- */
-export async function logInIAP(appUserId: string): Promise<void> {
-  if (!isIAPAvailable() || !appUserId) return;
-  if (!configured) {
-    pendingAppUserId = appUserId;
-    return;
-  }
-  if (currentAppUserId === appUserId) return;
-  const { Purchases } = await import('@revenuecat/purchases-capacitor');
-  try {
-    const { customerInfo } = await Purchases.logIn({ appUserID: appUserId });
-    currentAppUserId = appUserId;
-    applyCustomerInfo(customerInfo);
-  } catch (err) {
-    console.warn('[iap] logIn failed', err);
-  }
-}
-
-/** Revert to an anonymous RevenueCat id on sign-out. No-op on web or when already anonymous. */
-export async function logOutIAP(): Promise<void> {
-  if (!isIAPAvailable()) return;
-  if (!configured) {
-    pendingAppUserId = null;
-    return;
-  }
-  if (!currentAppUserId) return;
-  const { Purchases } = await import('@revenuecat/purchases-capacitor');
-  try {
-    const { customerInfo } = await Purchases.logOut();
-    currentAppUserId = null;
-    applyCustomerInfo(customerInfo);
-  } catch (err) {
-    // logOut rejects if the user is already anonymous, which is harmless here.
-    console.warn('[iap] logOut skipped', err);
-  }
+  return withCustomer(async (Purchases, ticket) => {
+    try {
+      const { customerInfo } = await Purchases.restorePurchases();
+      if (ticket === generation) applyCustomerInfo(customerInfo);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message ?? 'Restore failed.' };
+    }
+  });
 }
 
 /** iOS only: whether the App Store offer-code redemption sheet can be shown. */
@@ -243,14 +247,14 @@ export async function presentRedeemCodeSheet(): Promise<{ ok: boolean; error?: s
   if (!isRedeemCodeAvailable()) {
     return { ok: false, error: 'Code redemption opens inside the iOS app.' };
   }
-  const { Purchases } = await import('@revenuecat/purchases-capacitor');
-  try {
-    await Purchases.presentCodeRedemptionSheet();
-    return { ok: true };
-  } catch (err) {
-    const e = err as { message?: string };
-    return { ok: false, error: e.message ?? 'Could not open the redemption sheet.' };
-  }
+  return withCustomer(async Purchases => {
+    try {
+      await Purchases.presentCodeRedemptionSheet();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message ?? 'Could not open the redemption sheet.' };
+    }
+  });
 }
 
 /**

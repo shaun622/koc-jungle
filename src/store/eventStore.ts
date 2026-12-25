@@ -26,6 +26,8 @@ import { unresolvedTies } from '@/logic/rotation';
 import { validateAssignments, validateQualifierScore } from '@/logic/validation';
 import { getFormat } from '@/logic/formats';
 import { hapticTick } from '@/lib/haptics';
+import { hasCompletedResults } from '@/logic/scoring';
+import { canResumeExcludedRound, isKocEvent, isKocRosterLocked, isKocTieRuleLocked, isMatchResultEntered, isSupportedTieRule } from '@/logic/kocRules';
 import type { SignupRegistration } from '@/lib/signups';
 import { reconcileConfirmedSignupRoster } from '@/utils/rosterReconciliation';
 import type { PairingMode, VersionedEventState } from '@/logic/americanoV2/types';
@@ -33,6 +35,7 @@ import { createAmericanoEventV2 } from '@/logic/americanoV2/runtime';
 import { createAmericanoEventV3 } from '@/logic/americanoV3/runtime';
 import {
   LEGACY_EVENT_STORAGE_KEY,
+  readLegacyBackup,
   type SaveCatalogEventOptions,
   useEventCatalogStore,
 } from './eventCatalog';
@@ -135,6 +138,7 @@ interface Actions {
   undoLastRound: () => void;
   endEvent: () => void;
   finishEventNow: () => void;
+  resumeExcludedRound: () => void;
 }
 
 export type EventStore = State & Actions;
@@ -180,6 +184,7 @@ function buildMatchesFromAssignments(
       scoreA: 0,
       scoreB: 0,
       status: 'in-progress',
+      resultEntered: false,
       pointValueAtTime: court.pointValue,
       ...(a.wave ? { wave: a.wave } : {}),
     };
@@ -265,7 +270,10 @@ function refreshAmericanoSchedule(
 const legacyReadOnlyStorage = {
   getItem(name: string): string | null {
     try {
-      return globalThis.localStorage?.getItem(name) ?? null;
+      if (name !== LEGACY_EVENT_STORAGE_KEY) return null;
+      const { event } = readLegacyBackup(globalThis.localStorage);
+      // Only import the validated event, never arbitrary persisted store keys.
+      return event ? JSON.stringify({ state: { event }, version: 1 }) : null;
     } catch {
       return null;
     }
@@ -281,6 +289,7 @@ const legacyReadOnlyStorage = {
 let applyingCatalogEvent = false;
 let catalogInitializationPromise: Promise<void> | null = null;
 let catalogPersistenceQueue: Promise<void> = Promise.resolve();
+const failedLocalWrites = new Set<string>();
 const deletedCatalogEventIds = new Set<string>();
 
 /** True only while the active facade is being changed by catalog selection. */
@@ -411,6 +420,7 @@ export async function removeEventFromLocalCatalog(id: string): Promise<void> {
   deletedCatalogEventIds.add(id);
   await enqueueCatalogOperation(async () => {
     await useEventCatalogStore.getState().deleteLocalEvent(id);
+    failedLocalWrites.delete(id);
     if (useEventStore.getState().event?.id === id) {
       const nextId = useEventCatalogStore.getState().activeEventId;
       const nextEvent = nextId
@@ -488,6 +498,10 @@ export const useEventStore = create<EventStore>()(
         const event = get().event;
         if (!event) return;
         if (inputs.length === 0) return;
+        if (isKocRosterLocked(event)) {
+          set({ lastError: 'The KoC roster is locked after setup. Edit the existing team names for a substitution, or reset play before changing teams.' });
+          return;
+        }
         const existingRegistrationIds = new Set(
           event.teams
             .map((team) => team.signupRegistrationId)
@@ -708,6 +722,10 @@ export const useEventStore = create<EventStore>()(
       removeTeam: (id) => {
         const event = get().event;
         if (!event) return;
+        if (isKocRosterLocked(event)) {
+          set({ lastError: 'The KoC roster is locked after setup. Edit the existing team names for a substitution, or reset play before removing teams.' });
+          return;
+        }
         const removedTeam = event.teams.find((team) => team.id === id);
         const removedPairKey = removedTeam
           ? removedTeam.signupPairKey
@@ -797,6 +815,10 @@ export const useEventStore = create<EventStore>()(
       setCourts: (courts) => {
         const event = get().event;
         if (!event) return;
+        if (isKocRosterLocked(event)) {
+          set({ lastError: 'Court membership is locked after setup. Reset play before changing the courts.' });
+          return;
+        }
         const sorted = courts.slice().sort((a, b) => a.position - b.position);
         set({ event: { ...event, courts: sorted } });
       },
@@ -804,6 +826,10 @@ export const useEventStore = create<EventStore>()(
       reorderCourts: (orderedIdsTopFirst) => {
         const event = get().event;
         if (!event) return;
+        if (isKocRosterLocked(event)) {
+          set({ lastError: 'Court order is locked after setup.' });
+          return;
+        }
         if (orderedIdsTopFirst.length !== event.courts.length) {
           set({ lastError: 'Court reorder skipped: missing or extra courts.' });
           return;
@@ -855,6 +881,10 @@ export const useEventStore = create<EventStore>()(
       addCourt: () => {
         const event = get().event;
         if (!event) return;
+        if (isKocRosterLocked(event)) {
+          set({ lastError: 'Court membership is locked after setup. Reset play before adding a court.' });
+          return;
+        }
         const next = event.courts.length + 1;
         const values = event.courts.map((c) => c.pointValue);
         // If the courts all share one value (equal-points formats), keep it
@@ -875,6 +905,10 @@ export const useEventStore = create<EventStore>()(
       removeCourt: (id) => {
         const event = get().event;
         if (!event) return;
+        if (isKocRosterLocked(event)) {
+          set({ lastError: 'Court membership is locked after setup. Reset play before removing a court.' });
+          return;
+        }
         const filtered = event.courts.filter((c) => c.id !== id);
         const renumbered = filtered
           .sort((a, b) => a.position - b.position)
@@ -885,7 +919,21 @@ export const useEventStore = create<EventStore>()(
       updateSettings: (patch) => {
         const event = get().event;
         if (!event) return;
-        set({ event: { ...event, settings: { ...event.settings, ...patch } } });
+        const changesTieRule = patch.tieRule !== undefined && patch.tieRule !== event.settings.tieRule;
+        if (changesTieRule && !isSupportedTieRule(patch.tieRule!)) {
+          set({ lastError: 'Split points is unavailable. Choose operator decisions, Team A wins, or replay.' });
+          return;
+        }
+        const replacesLegacySplit = event.settings.tieRule === 'split-points' && patch.tieRule === 'operator-decides';
+        if (changesTieRule && isKocTieRuleLocked(event) && !replacesLegacySplit) {
+          set({ lastError: 'The tie rule is locked after main play begins so completed results stay unchanged.' });
+          return;
+        }
+        const rounds = changesTieRule
+          ? event.rounds.map((round) => round.completedAt && !round.tieRuleAtTime
+            ? { ...round, tieRuleAtTime: event.settings.tieRule } : round)
+          : event.rounds;
+        set({ event: { ...event, rounds, settings: { ...event.settings, ...patch } }, lastError: null });
       },
 
       setEventName: (name) => {
@@ -903,6 +951,14 @@ export const useEventStore = create<EventStore>()(
       startQualifier: () => {
         const event = get().event;
         if (!event) return;
+        if (event.status !== 'setup') {
+          set({ lastError: 'Reset play before starting another qualifier.' });
+          return;
+        }
+        if (!isSupportedTieRule(event.settings.tieRule)) {
+          set({ lastError: 'Choose a supported tie rule before starting. Split points is unavailable.' });
+          return;
+        }
         const active = event.teams.filter((t) => t.active);
         if (active.length !== event.courts.length * 2) {
           set({
@@ -932,6 +988,14 @@ export const useEventStore = create<EventStore>()(
       skipQualifierToSeeding: () => {
         const event = get().event;
         if (!event) return;
+        if (event.status !== 'setup') {
+          set({ lastError: 'Reset play before creating new seedings.' });
+          return;
+        }
+        if (!isSupportedTieRule(event.settings.tieRule)) {
+          set({ lastError: 'Choose a supported tie rule before starting. Split points is unavailable.' });
+          return;
+        }
         const active = event.teams.filter((t) => t.active);
         if (active.length !== event.courts.length * 2) {
           set({
@@ -1044,6 +1108,13 @@ export const useEventStore = create<EventStore>()(
       confirmQualifierResults: () => {
         const event = get().event;
         if (!event?.qualifier) return;
+        const active = event.teams.filter((team) => team.active);
+        const qualifierIds = new Set(event.qualifier.matches.flatMap((match) => [match.teamAId, match.teamBId]));
+        if (active.length !== event.courts.length * 2 || qualifierIds.size !== active.length
+          || active.some((team) => !qualifierIds.has(team.id))) {
+          set({ lastError: 'The roster no longer matches this qualifier. Reset play and prepare the qualifier again, or restore the original team slots.' });
+          return;
+        }
         const rule = {
           unit: event.settings.qualifierUnit ?? 'points',
           target: event.settings.qualifierTarget ?? 16,
@@ -1064,7 +1135,7 @@ export const useEventStore = create<EventStore>()(
           if (!t) return id;
           return t.name ?? `${t.players[0].name} & ${t.players[1].name}`;
         };
-        const ranked = rankTeamsByQualifier(event.qualifier, event.teams, teamNameFor);
+        const ranked = rankTeamsByQualifier(event.qualifier, active, teamNameFor);
         const assignments = assignRankedTeamsToCourts(
           ranked.map((r) => r.teamId),
           event.courts,
@@ -1115,6 +1186,10 @@ export const useEventStore = create<EventStore>()(
       lockSeedingAndStartRound1: () => {
         const event = get().event;
         if (!event?.pendingAssignments) return;
+        if (event.status !== 'seeding' || event.rounds.length > 0) {
+          set({ lastError: 'Seedings can only start the first round once.' });
+          return;
+        }
         const issues = validateAssignments(event.pendingAssignments, event.courts, event.teams);
         if (issues.length) {
           set({ lastError: issues.map((i) => i.message).join(' ') });
@@ -1366,15 +1441,20 @@ export const useEventStore = create<EventStore>()(
 
       setMatchScore: (matchId, scoreA, scoreB) => {
         const event = get().event;
-        if (!event) return;
+        if (!event || event.status !== 'round-in-progress') return;
+        if (![scoreA, scoreB].every((score) => Number.isSafeInteger(score) && score >= 0)) {
+          set({ lastError: 'Scores must be non-negative whole numbers.' });
+          return;
+        }
         const round = getCurrentRound(event);
         if (!round) return;
         const matches = round.matches.map((m) =>
           m.id === matchId
             ? {
                 ...m,
-                scoreA: Math.max(0, Math.round(scoreA)),
-                scoreB: Math.max(0, Math.round(scoreB)),
+                scoreA,
+                scoreB,
+                resultEntered: true,
               }
             : m,
         );
@@ -1385,14 +1465,21 @@ export const useEventStore = create<EventStore>()(
 
       incrementScore: (matchId, side, delta) => {
         const event = get().event;
-        if (!event) return;
+        if (!event || event.status !== 'round-in-progress') return;
+        if (!Number.isSafeInteger(delta)) return;
         const round = getCurrentRound(event);
         if (!round) return;
         const matches = round.matches.map((m) => {
           if (m.id !== matchId) return m;
           const key = side === 'A' ? 'scoreA' : 'scoreB';
           const updated = Math.max(0, m[key] + delta);
-          return { ...m, [key]: updated };
+          if (updated === m[key] || !Number.isSafeInteger(updated)) return m;
+          return {
+            ...m,
+            [key]: updated,
+            ...(m.resultEntered !== undefined || (side === 'A' ? m.scoreB === 0 && updated === 0 : m.scoreA === 0 && updated === 0)
+              ? { resultEntered: true } : {}),
+          };
         });
         const next = { ...round, matches };
         const rounds = event.rounds.slice(0, -1).concat(next);
@@ -1402,12 +1489,14 @@ export const useEventStore = create<EventStore>()(
 
       nominateTieWinner: (matchId, winnerId) => {
         const event = get().event;
-        if (!event) return;
+        if (!event || event.status !== 'round-in-progress') return;
         const round = getCurrentRound(event);
         if (!round) return;
-        const matches = round.matches.map((m) =>
-          m.id === matchId ? { ...m, tieBreakWinnerId: winnerId } : m,
-        );
+        const matches = round.matches.map((m) => {
+          if (m.id !== matchId) return m;
+          if (winnerId && winnerId !== m.teamAId && winnerId !== m.teamBId) return m;
+          return { ...m, tieBreakWinnerId: winnerId || undefined, ...(winnerId ? { resultEntered: true } : {}) };
+        });
         const next = { ...round, matches };
         const rounds = event.rounds.slice(0, -1).concat(next);
         set({ event: { ...event, rounds } });
@@ -1415,7 +1504,7 @@ export const useEventStore = create<EventStore>()(
 
       endRound: () => {
         const event = get().event;
-        if (!event) return;
+        if (!event || event.status !== 'round-in-progress') return;
         const round = getCurrentRound(event);
         if (!round) return;
         // Only the wave currently on court must be resolved — later waves are
@@ -1423,6 +1512,16 @@ export const useEventStore = create<EventStore>()(
         const currentWave = round.currentWave ?? 0;
         const maxWave = round.matches.reduce((mx, m) => Math.max(mx, m.wave ?? 0), 0);
         const waveMatches = round.matches.filter((m) => (m.wave ?? 0) === currentWave);
+        const unentered = (currentWave === maxWave ? round.matches : waveMatches)
+          .filter((match) => !isMatchResultEntered(match));
+        if (!waveMatches.length || unentered.length) {
+          set({ lastError: `Enter every court result before ending the round. ${unentered.length || 1} court result${unentered.length === 1 ? '' : 's'} still needed.` });
+          return;
+        }
+        if (isKocEvent(event) && !isSupportedTieRule(event.settings.tieRule)) {
+          set({ lastError: 'This event uses the retired Split points setting. Open Settings and use operator decisions before continuing. Historical results will stay unchanged.' });
+          return;
+        }
         const ties = unresolvedTies({ ...round, matches: waveMatches }, event.settings.tieRule);
         if (ties.length) {
           set({ lastError: `Resolve ${ties.length} tied match(es) before ending the round.` });
@@ -1433,6 +1532,7 @@ export const useEventStore = create<EventStore>()(
         if (currentWave < maxWave) {
           const advanced: MainRound = {
             ...round,
+            matches: round.matches.map((match) => (match.wave ?? 0) === currentWave ? { ...match, status: 'completed' as const } : match),
             currentWave: currentWave + 1,
             startedAt: undefined,
             pausedAt: undefined,
@@ -1444,7 +1544,12 @@ export const useEventStore = create<EventStore>()(
           });
           return;
         }
-        const completed: MainRound = { ...round, completedAt: Date.now() };
+        const completed: MainRound = {
+          ...round,
+          matches: round.matches.map((match) => ({ ...match, status: 'completed' })),
+          tieRuleAtTime: event.settings.tieRule,
+          completedAt: Date.now(),
+        };
         const rounds = event.rounds.slice(0, -1).concat(completed);
         // Route through the format so other modes (Round Robin, Bracket,
         // …) can plug in. KoC behaviour is identical to the pre-refactor
@@ -1459,6 +1564,7 @@ export const useEventStore = create<EventStore>()(
               rounds,
               pendingAssignments: undefined,
               status: 'complete',
+              completionReason: 'scheduled',
             },
             lastError: null,
           });
@@ -1495,7 +1601,7 @@ export const useEventStore = create<EventStore>()(
 
       startNextRound: (overrideDurationMs?: number) => {
         const event = get().event;
-        if (!event?.pendingAssignments) return;
+        if (!event?.pendingAssignments || event.status !== 'between-rounds') return;
         const issues = validateAssignments(event.pendingAssignments, event.courts, event.teams);
         if (issues.length) {
           set({ lastError: issues.map((i) => i.message).join(' ') });
@@ -1607,30 +1713,49 @@ export const useEventStore = create<EventStore>()(
         set({ event: { ...event, rounds }, lastError: null });
       },
 
-      endEvent: () => {
+      resumeExcludedRound: () => {
         const event = get().event;
-        if (!event) return;
-        set({ event: { ...event, status: 'complete' } });
+        if (!event || !canResumeExcludedRound(event)) {
+          set({ lastError: 'This unfinished round cannot be resumed safely. Later play or the roster changed. Export the event before reviewing its results.' });
+          return;
+        }
+        const last = event.rounds[event.rounds.length - 1];
+        const restored = { ...last };
+        delete restored.excludedReason;
+        const activeEvent = { ...event };
+        delete activeEvent.completionReason;
+        set({
+          event: {
+            ...activeEvent,
+            status: 'round-in-progress',
+            pendingAssignments: undefined,
+            rounds: event.rounds.slice(0, -1).concat({
+              ...restored,
+              ...(last.startedAt ? { pausedAt: last.pausedAt ?? Date.now() } : {}),
+            }),
+          },
+          lastError: null,
+        });
+      },
+
+      endEvent: () => {
+        get().finishEventNow();
       },
 
       finishEventNow: () => {
-        // Force-finish escape hatch — jumps straight to the podium. Used
-        // when the operator is stuck (e.g. roundsTotal was lowered below
-        // the current round, leaving an unscored phantom round with the
-        // End Round button disabled).
+        // Early finish includes only completed rounds. Partial scores remain
+        // excluded, matching the explicit confirmation shown to the operator.
         const event = get().event;
         if (!event) return;
+        if (event.status === 'complete') return;
         const round = getCurrentRound(event);
         let rounds = event.rounds;
         if (round && !round.completedAt) {
-          const anyScored = round.matches.some(
-            (m) => m.scoreA > 0 || m.scoreB > 0,
-          );
-          rounds = anyScored
-            ? // Has scores — keep it, mark complete so it counts.
-              event.rounds.slice(0, -1).concat({ ...round, completedAt: Date.now() })
-            : // Unscored phantom round — drop it entirely.
-              event.rounds.slice(0, -1);
+          rounds = event.rounds.slice(0, -1).concat({
+            ...round,
+            excludedReason: 'ended-early',
+            ...(round.startedAt ? { pausedAt: round.pausedAt ?? Date.now() } : {}),
+          });
         }
         set({
           event: {
@@ -1638,6 +1763,7 @@ export const useEventStore = create<EventStore>()(
             rounds,
             pendingAssignments: undefined,
             status: 'complete',
+            completionReason: hasCompletedResults({ ...event, rounds }) ? 'early' : 'no-results',
           },
           lastError: null,
         });
@@ -1650,7 +1776,13 @@ export const useEventStore = create<EventStore>()(
       onRehydrateStorage: () => (state) => {
         // Mark hydrated whether or not load succeeded.
         if (state) state.hydrated = true;
-        void initializeCatalogFacade().catch(() => {
+        const initial = state?.event;
+        // Synchronous storage can finish before the exported store exists.
+        void Promise.resolve().then(() => {
+          if (!state) useEventStore.getState().setHydrated(true);
+          if (state && useEventStore.getState().event !== initial) return;
+          return initializeCatalogFacade();
+        }).catch(() => {
           // The helper records a user-visible store error. Keep hydration
           // non-blocking so an IndexedDB failure cannot blank the app.
         });
@@ -1676,8 +1808,10 @@ useEventStore.subscribe((state, previousState) => {
       if (deletedCatalogEventIds.has(eventSnapshot.id)) return;
       await useEventCatalogStore.getState().initialize();
       await useEventCatalogStore.getState().saveEvent(eventSnapshot);
+      failedLocalWrites.delete(eventSnapshot.id);
     })
     .catch((error) => {
+      failedLocalWrites.add(eventSnapshot.id);
       if (useEventStore.getState().event?.id === eventSnapshot.id) {
         useEventStore.setState({ lastError: eventStoreError(error) });
       }
@@ -1685,6 +1819,13 @@ useEventStore.subscribe((state, previousState) => {
 });
 
 /** Await all catalog writes already queued by active-event mutations. */
-export function flushEventCatalogPersistence(): Promise<void> {
-  return catalogPersistenceQueue;
+export async function flushEventCatalogPersistence(): Promise<void> {
+  await catalogPersistenceQueue;
+  // The internal queue absorbs errors to keep later writes running. A
+  // sign-out or refresh barrier must surface those failures to its caller.
+  if (hasUnsavedLocalEvents()) throw new Error('Some event changes could not be saved on this device.');
+}
+
+export function hasUnsavedLocalEvents(): boolean {
+  return failedLocalWrites.size > 0;
 }

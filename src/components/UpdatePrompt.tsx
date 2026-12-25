@@ -1,22 +1,50 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 // eslint-disable-next-line import/no-unresolved
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { flushCloudSync } from '@/store/cloudSync';
 import { useTournamentStore } from '@/store/tournamentStore';
+
+import { getUpdateGuard, useUpdateReason } from '@/hooks/useUpdateGuard';
+import { hasUnsavedLocalEvents, useEventStore } from '@/store/eventStore';
+
+function liveReason(eventStatus?: string) {
+  return eventStatus === 'round-in-progress' || eventStatus === 'qualifier' || eventStatus === 'between-rounds'
+    ? 'Finish scoring before refreshing.'
+    : null;
+}
+
+function tournamentReason() {
+  const { active, pendingOperations } = useTournamentStore.getState();
+  return pendingOperations.length || (active && (active.projected.lifecycle === 'live' || active.outbox.length))
+    ? 'Finish and sync this tournament before refreshing.'
+    : null;
+}
+
+function blockedReason() {
+  return getUpdateGuard() || liveReason(useEventStore.getState().event?.status) || tournamentReason()
+    || (hasUnsavedLocalEvents() ? 'A local save failed. Save your changes before refreshing.' : null);
+}
 
 /**
  * Listens for a fresh service-worker version and prompts the operator to
  * refresh. Sits as a small floating toast at the bottom-right.
  */
 export function UpdatePrompt() {
-  const tournament = useTournamentStore((state) => state.active);
-  const pendingTournamentOperations = useTournamentStore((state) => state.pendingOperations.length);
-  const tournamentUnsafeToReload = Boolean(pendingTournamentOperations || tournament && (tournament.projected.lifecycle === 'live' || tournament.outbox.length));
+  const draft = useUpdateReason();
+  const live = useEventStore(state => liveReason(state.event?.status));
+  const complete = useEventStore(state => state.event?.status === 'complete');
+  const tournament = useTournamentStore(tournamentReason);
+  const [error, setError] = useState<string | null>(null);
+  const reason = draft || live || tournament;
+  const ready = useRef<(() => void) | null>(null);
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     offlineReady: [offlineReady, setOfflineReady],
     updateServiceWorker,
   } = useRegisterSW({
+    // Another tab may activate the worker. Only this tab's own successful
+    // flush grants permission to reload its document.
+    onNeedReload() { ready.current?.(); },
     onRegisteredSW(swUrl) {
       // eslint-disable-next-line no-console
       console.log('[pwa] service worker registered:', swUrl);
@@ -36,25 +64,42 @@ export function UpdatePrompt() {
     return () => clearTimeout(id);
   }, [offlineReady]);
 
-  function applyUpdate() {
-    if (updating) return;
-    setUpdating(true);
+  useEffect(() => () => { ready.current = null; }, []);
 
-    // Workbox reloads when the new worker actually takes control. Its update
-    // promise resolves as soon as SKIP_WAITING is sent, so reloading a few
-    // hundred milliseconds later can still serve the old worker. Flush first,
-    // then keep only a conservative fallback for older installed workers.
-    void (async () => {
-      const reload = () => window.location.reload();
-      const fallback = window.setTimeout(reload, 8_000);
-      try {
-        await flushCloudSync();
-        await updateServiceWorker();
-      } catch {
-        window.clearTimeout(fallback);
-        reload();
-      }
-    })();
+  async function applyUpdate() {
+    if (updating) return;
+    const blocked = blockedReason();
+    if (blocked) { setError(blocked); return; }
+    setUpdating(true);
+    setError(null);
+    const original = useEventStore.getState().event;
+    const stop = (message: string) => {
+      ready.current = null;
+      setUpdating(false);
+      setError(message);
+    };
+    const changed = () => blockedReason() || (original !== useEventStore.getState().event
+      ? 'Your event changed. Check the latest scores and refresh again.' : null);
+    try {
+      const result = await flushCloudSync();
+      if (!result.ok) return stop('Sync is incomplete. Resolve pending saves and try again.');
+      const guard = changed();
+      if (guard) return stop(guard);
+      ready.current = () => {
+        const reason = changed();
+        if (reason) return stop(reason);
+        ready.current = null;
+        window.location.reload();
+      };
+      await updateServiceWorker();
+      // A worker already activated by another tab may not emit controlling.
+      const reload = ready.current;
+      if (reload) window.setTimeout(() => {
+        if (ready.current === reload) reload();
+      }, 8000);
+    } catch {
+      stop('The update could not finish. Your current session is still open.');
+    }
   }
 
   if (needRefresh) {
@@ -62,11 +107,11 @@ export function UpdatePrompt() {
       <div className="pwa-toast pwa-toast--update" role="status">
         <div className="pwa-toast-body">
           <strong>New version available.</strong>
-          <span>{tournamentUnsafeToReload ? 'Update held until this tournament is synced and no longer live.' : 'Refresh to pick it up. Your event state stays.'}</span>
+          <span>{reason || error || 'Refresh when you’ve finished editing.'}</span>
         </div>
         <button
           className="btn primary sm"
-          disabled={updating || tournamentUnsafeToReload}
+          disabled={updating || !!reason}
           onClick={applyUpdate}
         >
           {updating ? 'Updating…' : 'Refresh'}
@@ -82,7 +127,7 @@ export function UpdatePrompt() {
     );
   }
 
-  if (offlineReady && !autoHide) {
+  if (offlineReady && !autoHide && !complete && !live) {
     return (
       <div className="pwa-toast pwa-toast--offline" role="status">
         <div className="pwa-toast-body">

@@ -5,6 +5,13 @@ import type { AmericanoStandingV3 } from '@/logic/americanoV3/types';
 import { computeAmericanoStandingsV3 } from '@/logic/americanoV3/standings';
 import { isAmericanoEventV2, isAmericanoEventV3, type VersionedEventState } from '@/logic/eventVersions';
 import { decideWinnerLoser } from './rotation';
+import { isMatchResultEntered } from './kocRules';
+
+export function hasCompletedResults(event: EventState): boolean {
+  return event.rounds.some((round) => Boolean(round.completedAt)
+    && !round.excludedReason
+    && round.matches.some(isMatchResultEntered));
+}
 
 export interface TeamStanding {
   teamId: string;
@@ -46,8 +53,8 @@ export function computeStandings(event: EventState): TeamStanding[] {
   }
 
   for (const round of event.rounds) {
-    if (!round.completedAt) continue;
-    accumulateRound(round, standings, event.settings.tieRule);
+    if (!round.completedAt || round.excludedReason) continue;
+    accumulateRound(round, standings, round.tieRuleAtTime ?? event.settings.tieRule);
   }
 
   // Operator manual corrections — a set pointsOverride replaces the
@@ -76,6 +83,7 @@ function accumulateRound(
   tieRule: EventState['settings']['tieRule'],
 ): void {
   for (const m of round.matches) {
+    if (m.resultEntered === false) continue;
     const a = standings.get(m.teamAId);
     const b = standings.get(m.teamBId);
     if (a) {

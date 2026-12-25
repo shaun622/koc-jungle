@@ -45,7 +45,7 @@ async function trustedIp(request: Request, env: Environment): Promise<string> {
   return ip;
 }
 
-const sqlStatus = (data: Record<string, unknown>) => data.status === 'conflict' ? 409 : data.status === 'rejected' ? (data.code === 'NOT_FOUND' ? 404 : String(data.code).includes('REUSED') || data.code === 'SIGNUP_CLOSED' ? 409 : 400) : 200;
+const sqlStatus = (data: Record<string, unknown>) => data.status === 'deleted' ? 410 : data.status === 'not_found' ? 404 : data.status === 'conflict' ? 409 : data.status === 'rejected' ? (data.code === 'NOT_FOUND' ? 404 : String(data.code).includes('REUSED') || data.code === 'SIGNUP_CLOSED' ? 409 : 400) : 200;
 
 export function createTournamentPublicHandler(options: { env?: Environment; createClient?: ClientFactory } = {}) {
   const env = options.env ?? ((name) => Deno.env.get(name));
@@ -88,6 +88,8 @@ export function createTournamentPublicHandler(options: { env?: Environment; crea
       const intentHash = await hmacHex(idempotencySecret, { hashVersion, contractVersion: 2, publicSlug: slug, commandId, ...values, normalized });
       const { data: replay, error: replayError } = await service.rpc('internal_lookup_tournament_receipt_v1', { p_owner_id: null, p_tournament_id: tournamentId, p_command_id: commandId, p_intent_hash: intentHash, p_hash_key_version: hashVersion, p_public_only: true });
       if (replayError) throw new TournamentHttpError(503, 'DEPENDENCY', 'Signup receipt could not be checked. Retry the exact submission.');
+      if (replay?.status === 'deleted') throw new TournamentHttpError(410, 'EVENT_DELETED', 'This tournament was deleted. No registration was added.');
+      if (replay?.status === 'not_found') throw new TournamentHttpError(404, 'NOT_FOUND', 'This signup page is unavailable. No registration was added.');
       if (replay?.status !== 'absent') return jsonReply(request, env, replay, sqlStatus(replay));
 
       const ip = await trustedIp(request, env);

@@ -53,8 +53,24 @@ export interface PublicPairSubmission {
   contact: string;
 }
 
-export async function submitPublicTournamentPair(slug: string, submission: PublicPairSubmission): Promise<{ status: string; result?: { entryId?: string; admission?: string }; admission?: string; code?: string; message?: string }> {
+export interface TournamentPairReceipt {
+  status: 'applied' | 'replayed';
+  result: { entryId: string; admission: 'confirmed' | 'waiting' };
+}
+
+export function readTournamentPairReceipt(value: unknown): TournamentPairReceipt {
+  const body = value as Partial<TournamentPairReceipt> | null;
+  if ((body as { status?: string } | null)?.status === 'deleted') throw new TournamentPublicError('EVENT_DELETED', 'This tournament was deleted. No registration was added.');
+  if ((body as { status?: string } | null)?.status === 'not_found') throw new TournamentPublicError('NOT_FOUND', 'This signup page is unavailable. No registration was added.');
+  if (!body || !['applied', 'replayed'].includes(body.status ?? '') || typeof body.result?.entryId !== 'string' || !body.result.entryId
+    || !['confirmed', 'waiting'].includes(body.result.admission ?? '')) {
+    throw new TournamentPublicError('BAD_RESPONSE', 'The registration outcome could not be confirmed. Retry without changing your details.');
+  }
+  return body as TournamentPairReceipt;
+}
+
+export async function submitPublicTournamentPair(slug: string, submission: PublicPairSubmission): Promise<TournamentPairReceipt> {
   const url = serviceUrl(slug);
   if (!url) throw new TournamentPublicError('NOT_CONFIGURED', 'Hosted tournament service is not configured.');
-  return await responseJson(await boundedFetch(url, { method: 'POST', headers: headers(), body: JSON.stringify({ contractVersion: TOURNAMENT_CONTRACT_VERSION, ...submission }) })) as { status: string; result?: { entryId?: string; admission?: string }; admission?: string; code?: string; message?: string };
+  return readTournamentPairReceipt(await responseJson(await boundedFetch(url, { method: 'POST', headers: headers(), body: JSON.stringify({ contractVersion: TOURNAMENT_CONTRACT_VERSION, ...submission }) })));
 }

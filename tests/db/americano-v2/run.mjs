@@ -49,6 +49,7 @@ const sqlFiles = [
   ...migrations.slice(0, firstAmericanoMigration).map((name) => join(migrationDirectory, name)),
   join(here, 'legacy-seed.sql'),
   ...migrations.slice(firstAmericanoMigration).map((name) => join(migrationDirectory, name)),
+  join(repositoryRoot, 'supabase/tests/legacy_event_sync_verify.sql'),
   join(here, 'contract.sql'),
   join(here, '../americano-v3/scoring.sql'),
   join(here, '../americano-v3/session-time.sql'),
@@ -195,6 +196,19 @@ const [lastSlotA, lastSlotB] = await Promise.all([
 ]);
 process.stdout.write(lastSlotA);
 process.stdout.write(lastSlotB);
+
+// Different request IDs, equivalent pair names in reverse order and the same
+// normalized contact must still yield one admission under real row locking.
+const fixedSlug = `(select event_slug from public.signup_events where account_slug='v3-fixed-identity')`;
+const duplicatePairRace = await Promise.all([
+  runPsqlCommand(`select public.register_public_pair_v3('v3-fixed-identity',${fixedSlug},'Race pair','Race One','Race Two','race@example.invalid','99999999-9999-4999-8999-999999999921');`),
+  runPsqlCommand(`select public.register_public_pair_v3('v3-fixed-identity',${fixedSlug},'Reverse race pair',' Race Two ','Race One','RACE@example.invalid','99999999-9999-4999-8999-999999999922');`),
+]);
+if (duplicatePairRace.filter((reply) => /"status": "applied"/.test(reply)).length !== 1
+  || duplicatePairRace.filter((reply) => /"code": "ALREADY_REGISTERED"/.test(reply)).length !== 1) {
+  fail(`Concurrent normalized pair admission did not produce one registration and one duplicate rejection.\n${duplicatePairRace.join('\n')}`);
+}
+process.stdout.write('Fixed-pair normalized duplicate race passed across two connections\n');
 
 // The exact same request IDs must replay without creating another row.
 await Promise.all([

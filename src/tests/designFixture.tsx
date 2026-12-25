@@ -21,6 +21,7 @@ import '@/index.css';
 import '@/styles/event-design.css';
 import '@/styles/app-design.css';
 import '@/styles/scoreboard.css';
+import '@/styles/finals.css';
 
 const event=buildDemoEvent();
 event.name='Silver King of the Court';event.venue='Jungle Padel Sanur';event.status='setup';

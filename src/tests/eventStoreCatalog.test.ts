@@ -86,6 +86,15 @@ describe.sequential('active event catalog facade', () => {
     expect(await getLocalEventRecord(first.id)).not.toBeNull();
   });
 
+  it('finishes facade hydration even if the retained JSON is corrupt', async () => {
+    localStorage.setItem(STORAGE_KEY, '{');
+    useEventStore.setState({ hydrated: false });
+    await useEventStore.persist.rehydrate();
+    expect(useEventStore.getState().hydrated).toBe(true);
+    expect(useEventStore.persist.hasHydrated()).toBe(true);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('{');
+  });
+
   it('never overwrites the legacy rollback payload with new event bodies', async () => {
     const untouchedLegacyPayload = '{"state":{"event":{"legacy":"exact"}},"version":1}';
     localStorage.setItem(STORAGE_KEY, untouchedLegacyPayload);

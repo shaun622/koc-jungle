@@ -19,7 +19,10 @@ export default defineConfig({
       // Use the existing public/manifest.webmanifest; don't generate another.
       manifest: false,
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest,webp,mp4}'],
+        // Keep the full three-pair short film available even if the venue
+        // goes offline between event setup and the last round.
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         // The prompt sends SKIP_WAITING. Claim the already-open PWA window
         // after activation so Workbox emits its controlling event and the
         // visible app can reload under the new worker.
