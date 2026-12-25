@@ -54,5 +54,11 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Try a KoC demo"].waitForExistence(timeout: 10))
         app.buttons["Close"].firstMatch.tap()
         screenshot("resumed-landscape")
+        // End the rotation case in a known state. Otherwise the next case
+        // rotates a live scene and immediately terminates it during layout.
+        XCUIDevice.shared.orientation = .portrait
+        assertHome(app)
+        app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
     }
 }
