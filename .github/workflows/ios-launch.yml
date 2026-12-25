@@ -2,12 +2,20 @@ name: iOS 27 release 1.1.5 verification
 
 on:
   workflow_dispatch:
+    inputs:
+      family:
+        description: Device family to verify
+        required: true
+        type: choice
+        options:
+          - ipad
+          - iphone
 
 permissions:
   contents: read
 
 concurrency:
-  group: padel-ios-launch-${{ github.ref }}
+  group: padel-ios-launch-${{ github.ref }}-${{ inputs.family }}
   cancel-in-progress: false
 
 jobs:
@@ -17,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        family: [iphone, ipad]
+        family: ['${{ inputs.family }}']
     env:
       COCOAPODS_DISABLE_STATS: true
     steps:
@@ -32,7 +40,9 @@ jobs:
       - run: npm run build
       - run: npm exec -- cap sync ios
       - name: Launch the actual release-mode app on iOS 27
-        run: node scripts/run-ios-launch-tests.mjs ${{ matrix.family }}
+        env:
+          TEST_FAMILY: ${{ matrix.family }}
+        run: node scripts/run-ios-launch-tests.mjs "$TEST_FAMILY"
       - name: Export readable test evidence
         if: always()
         env:
