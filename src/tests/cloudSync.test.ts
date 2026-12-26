@@ -158,7 +158,7 @@ import {
   removeLocalEventRecord,
   saveLocalEventRecord,
 } from '@/store/eventRepository';
-import { useEventStore } from '@/store/eventStore';
+import { applyExternalEventToActiveFacade, useEventStore } from '@/store/eventStore';
 import { DEFAULT_SETTINGS, type EventState } from '@/types/domain';
 import { americanoV2Fixture } from '@/tests/americanoV2Fixtures';
 import { createAmericanoEventV3 } from '@/logic/americanoV3/runtime';
@@ -198,6 +198,258 @@ async function settle(turns = 30): Promise<void> {
 }
 
 describe('event-scoped cloud sync', () => {
+  it('keeps an unmatched saved marker paused during explicit flush',async()=>{
+    const original=eventFixture('wrong-flush','Original');
+    const unrelated=eventFixture('other-id','Unrelated');
+    await saveLocal(original);applyExternalEventToActiveFacade(original);
+    cloud.setEvents([remoteRow(original,undefined,'1')]);
+    localStorage.setItem('koc-cloud-sync-v3:owner',JSON.stringify({
+      dirtyById:{[original.id]:{fingerprint:JSON.stringify(unrelated),changedAt:Date.now(),baseRevision:'1',lineageId:'bad-id'}}
+    }));
+    startCloudSync('owner');await settle(150);
+    expect((await flushCloudSync()).ok).toBe(false);
+    expect(cloud.saveRequests).toHaveLength(0);
+  });
+
+  it('does not apply a recovered body to the active event after the account changes during its local write',async()=>{
+    const original=eventFixture('account-switch-restore','Original');
+    const edited={...original,name:'Owner pending'};
+    await saveLocal(original);applyExternalEventToActiveFacade(original);
+    localStorage.setItem('koc-cloud-sync-v3:owner',JSON.stringify({
+      dirtyById:{[original.id]:{fingerprint:JSON.stringify(edited),changedAt:Date.now(),baseRevision:'0',lineageId:'crash'}}
+    }));
+    const state=useEventCatalogStore.getState(),save=state.saveEvent;
+    let finishWrite!:()=>void;
+    const writing=new Promise<void>(done=>{finishWrite=done});
+    const saving=vi.spyOn(state,'saveEvent').mockImplementationOnce(async(event,options)=>{
+      await writing;return save(event,options);
+    });
+    startCloudSync('owner');await settle(100);expect(saving).toHaveBeenCalledOnce();
+    startCloudSync('different-owner');await settle(100);
+    finishWrite();await settle(250);await vi.advanceTimersByTimeAsync(4000);await settle(100);
+    expect(cloud.saveRequests).toHaveLength(0);
+    expect(useEventStore.getState().event?.name).toBe('Original');
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+    expect(localStorage.getItem('koc-cloud-sync-v3:owner')).toContain('Owner pending');
+    saving.mockRestore();
+  });
+
+  it('recovers the durable edit after an initial cloud download fails',async()=>{
+    const original=eventFixture('existing-failed-pull','Original');
+    const edited={...original,name:'Pending after failed pull'};
+    await saveLocal(original); applyExternalEventToActiveFacade(original);
+    cloud.setEvents([remoteRow(original,undefined,'1')]);
+    cloud.setEventsError('network unavailable');
+    localStorage.setItem('koc-cloud-sync-v3:owner',JSON.stringify({
+      dirtyById:{[original.id]:{fingerprint:JSON.stringify(edited),changedAt:Date.now(),baseRevision:'1',lineageId:'crash'}},
+      legacyRevisionsById:{[original.id]:'1'}
+    }));
+    startCloudSync('owner');await settle(200);
+    await vi.advanceTimersByTimeAsync(4000);await settle(100);
+    expect(cloud.saveRequests).toHaveLength(1);
+    expect(cloud.saveRequests[0]?.p_state).toMatchObject({name:'Pending after failed pull'});
+    expect(useEventStore.getState().event?.name).toBe('Pending after failed pull');
+  });
+  it('preserves an existing event edited during the delayed initial cloud download',async()=>{
+    const original=eventFixture('existing-delayed','Original');
+    await saveLocal(original); applyExternalEventToActiveFacade(original);
+    let finishPull!:(value:{data:unknown[];error:null})=>void;
+    localStorage.setItem('koc-cloud-sync-v3:owner',JSON.stringify({legacyRevisionsById:{[original.id]:'1'}}));
+    cloud.setEventQueryImpl(()=>new Promise(done=>{finishPull=done}));
+    startCloudSync('owner');await settle(100);
+    useEventStore.setState({event:{...original,name:'New while downloading'}});
+    finishPull({data:[remoteRow(original,undefined,'1')],error:null});
+    await settle(200);await vi.advanceTimersByTimeAsync(4000);await settle(100);
+    expect(cloud.saveRequests).toHaveLength(1);
+    expect(cloud.saveRequests[0]?.p_state).toMatchObject({name:'New while downloading'});
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+  });
+  it('keeps a restored older revision as a conflict when another device advanced the server',async()=>{
+    const original=eventFixture('restarted-conflict','Original');
+    const edited={...original,name:'Pending local'};
+    await saveLocal(original); applyExternalEventToActiveFacade(original);
+    cloud.setEvents([remoteRow({...original,name:'Other device'},undefined,'2')]);
+    localStorage.setItem('koc-cloud-sync-v3:owner',JSON.stringify({
+      dirtyById:{[original.id]:{fingerprint:JSON.stringify(edited),changedAt:Date.now(),baseRevision:'1',lineageId:'crash'}},
+      legacyRevisionsById:{[original.id]:'1'}
+    }));
+    startCloudSync('owner');await settle(150);await vi.advanceTimersByTimeAsync(4000);await settle(100);
+    expect(cloud.saveRequests).toHaveLength(1);expect(cloud.upserts).toHaveLength(0);
+    expect(useCloudSyncStatus.getState().conflicts).toHaveLength(1);
+    expect(getCloudSyncDraft(original.id)?.name).toBe('Pending local');
+  });
+  it('does not replace an explicit conflicting draft during restart',async()=>{
+    const original=eventFixture('explicit-restart-conflict','Original');
+    const edited={...original,name:'Explicit pending draft'};
+    await saveLocal(original); applyExternalEventToActiveFacade(original);
+    cloud.setEvents([remoteRow(original,undefined,'2')]);
+    localStorage.setItem('koc-cloud-sync-v3:owner',JSON.stringify({
+      dirtyById:{[original.id]:{fingerprint:JSON.stringify(edited),changedAt:Date.now(),baseRevision:'1',lineageId:'crash'}},
+      conflictsById:{[original.id]:{eventId:original.id,name:edited.name,message:'Review conflict',deleted:false,localFingerprint:JSON.stringify(edited)}}
+    }));
+    startCloudSync('owner');await settle(150);await vi.advanceTimersByTimeAsync(4000);await settle(100);
+    expect(cloud.saveRequests).toHaveLength(0);
+    expect(getCloudSyncDraft(original.id)?.name).toBe('Explicit pending draft');
+  });
+  it('does not upload a marker containing another event body',async()=>{
+    const original=eventFixture('wrong-marker-event','Original');
+    const unrelated=eventFixture('different-id','Unrelated');
+    await saveLocal(original);applyExternalEventToActiveFacade(original);
+    cloud.setEvents([remoteRow(original,undefined,'1')]);
+    localStorage.setItem('koc-cloud-sync-v3:owner',JSON.stringify({
+      dirtyById:{[original.id]:{fingerprint:JSON.stringify(unrelated),changedAt:Date.now(),baseRevision:'1',lineageId:'bad-id'}}
+    }));
+    startCloudSync('owner');await settle(150);await vi.advanceTimersByTimeAsync(4000);await settle(100);
+    expect(cloud.saveRequests).toHaveLength(0);
+    expect(useEventStore.getState().event?.name).toBe('Original');
+    expect(useCloudSyncStatus.getState().error).toMatch(/unreadable|different event/);
+    expect(localStorage.getItem('koc-cloud-sync-v3:owner')).toContain('different-id');
+  });
+
+  it('retains a durable pending edit after restart when the event already exists remotely',async()=>{
+    const original=eventFixture('existing-restart','Original');
+    const edited={...original,name:'Pending newer name'};
+    await saveLocal(original);
+    applyExternalEventToActiveFacade(original);
+    cloud.setEvents([remoteRow(original,undefined,'1')]);
+    localStorage.setItem('koc-cloud-sync-v3:owner',JSON.stringify({
+      dirtyById:{[original.id]:{fingerprint:JSON.stringify(edited),changedAt:Date.now(),baseRevision:'1',lineageId:'crash'}},
+      legacyRevisionsById:{[original.id]:'1'}
+    }));
+    startCloudSync('owner');await settle(150);
+    await vi.advanceTimersByTimeAsync(4000);await settle(100);
+    expect(cloud.saveRequests).toHaveLength(1);
+    expect(cloud.saveRequests[0]?.p_state).toMatchObject({name:'Pending newer name'});
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+    expect(useEventStore.getState().event?.name).toBe('Pending newer name');
+  });
+
+  it('restores a durable new-event draft when its first catalog write never committed', async () => {
+    const recovered = eventFixture('new-missing-record', 'Durable new event');
+    localStorage.setItem('koc-cloud-sync-v3:owner', JSON.stringify({dirtyById:{[recovered.id]:{
+      fingerprint:JSON.stringify(recovered),changedAt:Date.now(),baseRevision:'0',lineageId:'durable-draft',
+    }}}));
+    startCloudSync('owner');
+    await settle(150);
+    await vi.advanceTimersByTimeAsync(4000);
+    await settle(100);
+    expect(cloud.saveRequests.length).toBe(1);
+    expect(cloud.saveRequests[0]?.p_state).toMatchObject({id:recovered.id,name:'Durable new event'});
+    expect((await listLocalEventRecords()).find(row=>row.id===recovered.id)?.state.name).toBe('Durable new event');
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+  });
+  it('keeps edits made while restoring a durable pending body to the catalog', async () => {
+    const original = eventFixture('new-edit-during-restore', 'Before edit');
+    const recovered = { ...original, name: 'Durable pending edit' };
+    await saveLocal(original);
+    applyExternalEventToActiveFacade(original);
+    localStorage.setItem('koc-cloud-sync-v3:owner', JSON.stringify({dirtyById:{[original.id]:{
+      fingerprint:JSON.stringify(recovered),changedAt:Date.now(),baseRevision:'0',lineageId:'durable-draft',
+    }}}));
+    const state = useEventCatalogStore.getState();
+    const save = state.saveEvent;
+    let finishWrite!: () => void;
+    const write = new Promise<void>(done=>{finishWrite=done;});
+    const saving = vi.spyOn(state,'saveEvent').mockImplementationOnce(async (event, options) => {
+      await write;
+      return save(event, options);
+    });
+    startCloudSync('owner');
+    await settle(100);
+    expect(saving).toHaveBeenCalledOnce();
+    useEventStore.setState({event:{...original,name:'Edited while recovering'}});
+    finishWrite();
+    await settle(200);
+    await vi.advanceTimersByTimeAsync(4000);
+    await settle(100);
+    expect(cloud.saveRequests.length).toBe(1);
+    expect(cloud.saveRequests[0]?.p_state).toMatchObject({name:'Edited while recovering'});
+    expect(useEventStore.getState().event?.name).toBe('Edited while recovering');
+    expect((await listLocalEventRecords()).find(row=>row.id===original.id)?.state.name).toBe('Edited while recovering');
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+    saving.mockRestore();
+  });
+  it('recovers a durable dirty body when the catalog and active facade are older after restart', async () => {
+    const original = eventFixture('new-restarted', 'Before edit');
+    const edited = { ...original, name: 'Durable pending edit' };
+    await saveLocal(original);
+    useEventStore.setState({ event: original });
+    localStorage.setItem('koc-cloud-sync-v3:owner', JSON.stringify({dirtyById:{[original.id]:{
+      fingerprint:JSON.stringify(edited),changedAt:Date.now(),baseRevision:'0',lineageId:'durable-draft',
+    }}}));
+    startCloudSync('owner');
+    await settle(150);
+    await vi.advanceTimersByTimeAsync(4000);
+    await settle(100);
+    expect(cloud.saveRequests.length).toBe(1);
+    expect(cloud.saveRequests[0]?.p_state).toMatchObject({name:'Durable pending edit'});
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+    expect(useEventStore.getState().event?.name).toBe('Durable pending edit');
+    expect((await listLocalEventRecords()).find(row=>row.id===original.id)?.state.name).toBe('Durable pending edit');
+  });
+  it('keeps a newer dirty body when the active facade becomes stale during pull', async () => {
+    const original = eventFixture('new-stale-active', 'Before edit');
+    await saveLocal(original);
+    useEventStore.setState({ event: original });
+    let finishPull!: (value: {data: unknown[]; error: null}) => void;
+    cloud.setEventQueryImpl(() => new Promise(done => { finishPull = done; }));
+    startCloudSync('owner');
+    await settle(100);
+    const edited = { ...original, name: 'Edited during pull' };
+    useEventStore.setState({ event: edited });
+    await settle(100);
+    applyExternalEventToActiveFacade(original);
+    finishPull({data:[],error:null});
+    await settle(150);
+    await vi.advanceTimersByTimeAsync(4000);
+    await settle(100);
+    expect(cloud.saveRequests.length).toBe(1);
+    expect(cloud.saveRequests[0]?.p_state).toMatchObject({name:'Edited during pull'});
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+  });
+  it('preserves a new-event dirty body after selecting another event during pull', async () => {
+    const original = eventFixture('new-nonactive', 'Before edit');
+    const other = eventFixture('other-active', 'Other event');
+    await saveLocal(original);
+    await saveLocal(other);
+    useEventStore.setState({ event: original });
+    let finishPull!: (value: {data: unknown[]; error: null}) => void;
+    cloud.setEventQueryImpl(() => new Promise(done => { finishPull = done; }));
+    startCloudSync('owner');
+    await settle(100);
+    useEventStore.setState({ event: { ...original, name: 'Edited during pull' } });
+    await settle(100);
+    applyExternalEventToActiveFacade(other);
+    finishPull({data:[],error:null});
+    await settle(150);
+    await vi.advanceTimersByTimeAsync(4000);
+    await settle(100);
+    expect(cloud.saveRequests.length).toBe(1);
+    expect(cloud.saveRequests[0]?.p_state).toMatchObject({id:original.id,name:'Edited during pull'});
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+    expect(useEventStore.getState().event?.id).toBe(other.id);
+  });
+  it('preserves edits to a new event while the initial pull is pending', async () => {
+    const original = eventFixture('a-new', 'Before edit');
+    await saveLocal(original);
+    useEventStore.setState({ event: original });
+    let finishPull!: (value: {data: unknown[]; error: null}) => void;
+    cloud.setEventQueryImpl(() => new Promise(done => { finishPull = done; }));
+    startCloudSync('owner');
+    await settle(100);
+    const edited = { ...original, name: 'Edited during pull' };
+    useEventStore.setState({ event: edited });
+    await settle(100);
+    finishPull({data:[],error:null});
+    await settle(150);
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle(100);
+    await vi.advanceTimersByTimeAsync(3000);
+    await settle(100);
+    expect(cloud.saveRequests.length).toBe(1);
+    expect(cloud.saveRequests[0]?.p_state).toMatchObject({name:'Edited during pull'});
+    expect(useCloudSyncStatus.getState().pendingEventIds).toEqual([]);
+  });
   beforeEach(async () => {
     vi.useFakeTimers();
     stopCloudSync();

@@ -7,7 +7,8 @@ const sdk = vi.hoisted(() => ({
 }));
 const setPro = vi.hoisted(() => vi.fn());
 vi.mock('@revenuecat/purchases-capacitor', () => ({ Purchases: sdk, LOG_LEVEL: { WARN: 2 } }));
-vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true, getPlatform: () => 'ios' } }));
+const platform = vi.hoisted(() => ({ name: 'ios' }));
+vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => true, getPlatform: () => platform.name } }));
 vi.mock('@/store/entitlements', () => ({ useEntitlementsStore: { getState: () => ({ setPro }) } }));
 
 const pro = { customerInfo: { entitlements: { active: { premium: { isActive: true } } } } };
@@ -18,11 +19,51 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-describe('native billing identity', () => {
+describe.each(['ios', 'android'])('native billing identity on %s', (os) => {
+  it('lets Restore retry billing identity after a transient login failure', async () => {
+    const api = await import('@/lib/iap');
+    await api.initIAP();
+    sdk.logIn.mockRejectedValueOnce(new Error('Temporary offline')).mockResolvedValueOnce(pro);
+    sdk.restorePurchases.mockResolvedValue(pro);
+    await api.logInIAP('same-user');
+    const restored = await api.restorePurchases();
+    expect(restored.ok).toBe(true);
+    expect(sdk.logIn).toHaveBeenCalledTimes(2);
+    expect(sdk.restorePurchases).toHaveBeenCalledOnce();
+  });
+  it('never restores when the user changes during an identity retry', async () => {
+    const api = await import('@/lib/iap');
+    await api.initIAP();
+    const pending = deferred<typeof pro>();
+    sdk.logIn.mockRejectedValueOnce(new Error('Temporary offline'))
+      .mockReturnValueOnce(pending.promise).mockResolvedValueOnce(free);
+    await api.logInIAP('a');
+    const restoring = api.restorePurchases();
+    await vi.waitFor(() => expect(sdk.logIn).toHaveBeenCalledTimes(2));
+    const switching = api.logInIAP('b');
+    pending.resolve(pro);
+    expect((await restoring).ok).toBe(false);
+    await switching;
+    expect(sdk.restorePurchases).not.toHaveBeenCalled();
+    expect(sdk.logIn).toHaveBeenLastCalledWith({appUserID:'b'});
+    expect(setPro.mock.calls.every(([active]) => !active)).toBe(true);
+  });
+  it('serializes two Restore actions behind one successful identity retry', async () => {
+    const api = await import('@/lib/iap');
+    await api.initIAP();
+    sdk.logIn.mockRejectedValueOnce(new Error('Temporary offline')).mockResolvedValueOnce(pro);
+    sdk.restorePurchases.mockResolvedValue(pro);
+    await api.logInIAP('a');
+    const results = await Promise.all([api.restorePurchases(), api.restorePurchases()]);
+    expect(results.every(result => result.ok)).toBe(true);
+    expect(sdk.logIn).toHaveBeenCalledTimes(2);
+    expect(sdk.restorePurchases).toHaveBeenCalledTimes(2);
+  });
   beforeEach(() => {
     vi.resetModules();
     vi.resetAllMocks();
-    vi.stubEnv('VITE_REVENUECAT_PUBLIC_API_KEY_IOS', 'mock');
+    platform.name = os;
+    vi.stubEnv('VITE_REVENUECAT_PUBLIC_API_KEY_' + os.toUpperCase(), 'mock');
     sdk.getCustomerInfo.mockResolvedValue(free);
     sdk.logOut.mockResolvedValue(free);
     sdk.isAnonymous.mockResolvedValue({ isAnonymous: false });
@@ -79,7 +120,7 @@ describe('native billing identity', () => {
   it('blocks billing after a rejected login and allows a successful retry', async () => {
     const api = await import('@/lib/iap');
     await api.initIAP();
-    sdk.logIn.mockRejectedValueOnce(new Error('unreachable')).mockResolvedValueOnce(pro);
+    sdk.logIn.mockRejectedValueOnce(new Error('unreachable')).mockRejectedValueOnce(new Error('still unreachable')).mockResolvedValueOnce(pro);
     await api.logInIAP('b');
     expect((await api.restorePurchases()).ok).toBe(false);
     expect(sdk.restorePurchases).not.toHaveBeenCalled();

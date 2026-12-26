@@ -699,19 +699,17 @@ async function bootstrapSession(session: Session): Promise<void> {
   const remoteRows = ((eventResult.data ?? []) as CloudEventRow[])
     .filter((row) => row?.id && row.state);
   const remoteById = new Map(remoteRows.map((row) => [row.id, row]));
-  const localById = new Map(localRecords.map((record) => [record.id, record]));
+  await restorePendingDrafts(session, localRecords);
+  if (active !== session) return;
 
   for (const row of remoteRows) {
-    if (!row.state || session.meta.tombstonesById[row.id]) continue;
+    if (!row.state || session.meta.tombstonesById[row.id] || session.meta.conflictsById[row.id]) continue;
     const remoteAt = parseTimestamp(row.updated_at);
-    const local = localById.get(row.id);
     if (session.meta.dirtyById[row.id]) {
       // An operator can edit while the initial pull is still in flight. The
       // in-memory dirty snapshot is newer than the IndexedDB list captured at
       // bootstrap start, so never replace it with that stale local record.
-      const snapshot = session.dirtySnapshots.get(row.id)
-        ?? currentEventWithId(row.id)
-        ?? local?.state;
+      const snapshot = session.dirtySnapshots.get(row.id);
       if (snapshot) {
         session.dirtySnapshots.set(row.id, cloneEvent(snapshot));
         const attempt = session.meta.attemptsById[row.id];
@@ -734,24 +732,17 @@ async function bootstrapSession(session: Session): Promise<void> {
     await applyRemoteUpsert(session, row.state, remoteAt, parseRevision(row.revision));
   }
 
-  for (const record of localRecords) {
-    if (remoteById.has(record.id) || session.meta.tombstonesById[record.id]) continue;
-    // A local catalog can contain another account's events on a shared iPad.
-    // Only a mutation explicitly recorded while THIS user was active may
-    // create a missing remote row; never upload the whole device catalog.
-    if (!session.meta.dirtyById[record.id]) continue;
-    // Server CAS and tombstones decide whether this UUID may be created.
-    if (isLegacySnapshot(record.state) && session.meta.dirtyById[record.id].baseRevision === undefined) {
-      session.meta.dirtyById[record.id].baseRevision = session.meta.legacyRevisionsById[record.id] ?? '0';
+  for (const eventId of Object.keys(session.meta.dirtyById)) {
+    if (remoteById.has(eventId) || session.meta.tombstonesById[eventId] || session.meta.conflictsById[eventId]) continue;
+    const marker = session.meta.dirtyById[eventId];
+    const snapshot = session.dirtySnapshots.get(eventId);
+    if (snapshot && isLegacySnapshot(snapshot) && marker.baseRevision === undefined) {
+      marker.baseRevision = session.meta.legacyRevisionsById[eventId] ?? '0';
     }
-    session.dirtySnapshots.set(record.id, cloneEvent(record.state));
   }
-
   for (const eventId of Object.keys(session.meta.dirtyById)) {
     if (session.meta.tombstonesById[eventId] || session.meta.conflictsById[eventId]) continue;
-    const snapshot = session.dirtySnapshots.get(eventId)
-      ?? localById.get(eventId)?.state
-      ?? currentEventWithId(eventId);
+    const snapshot = session.dirtySnapshots.get(eventId);
     if (snapshot) schedulePush(session, snapshot);
   }
   for (const [eventId, marker] of Object.entries(session.meta.tombstonesById)) {
@@ -760,22 +751,58 @@ async function bootstrapSession(session: Session): Promise<void> {
   writeSyncMeta(session.userId, session.meta);
 }
 
+/** Recover the saved pending body before comparing cloud rows or resuming a failed pull. */
+async function restorePendingDrafts(session: Session, localRecords: EventCatalogRecord[]): Promise<void> {
+  const localById = new Map(localRecords.map((record) => [record.id, record]));
+  for (const eventId of Object.keys(session.meta.dirtyById)) {
+    if (active !== session) return;
+    if (session.meta.tombstonesById[eventId] || session.meta.conflictsById[eventId]) continue;
+    const marker = session.meta.dirtyById[eventId];
+    if (!marker) continue;
+    const record = localById.get(eventId);
+    const current = currentEventWithId(eventId);
+    const inMemory = session.dirtySnapshots.get(eventId);
+    let durableDraft: VersionedEventState | null = null;
+    try {
+      durableDraft = marker.fingerprint ? parseEventState(JSON.parse(marker.fingerprint)) : null;
+    } catch { /* Old markers may contain no recoverable event body. */ }
+    const matchesMarker = (event: VersionedEventState | undefined | null) => event?.id === eventId
+      && (!marker.fingerprint || eventFingerprint(event) === marker.fingerprint);
+    const snapshot = inMemory && matchesMarker(inMemory) ? inMemory
+      : matchesMarker(durableDraft) ? durableDraft
+      : matchesMarker(current) ? current
+      : matchesMarker(record?.state) ? record?.state : null;
+    if (!snapshot) {
+      session.dirtySnapshots.delete(eventId);
+      session.lastError = 'A saved pending draft is unreadable or belongs to a different event. Your stored data is kept. Export a backup before retrying.';
+      continue;
+    }
+    session.dirtySnapshots.set(eventId, cloneEvent(snapshot));
+    if ((!inMemory || !matchesMarker(inMemory)) && durableDraft?.id === eventId && (!record || eventFingerprint(record.state) !== marker.fingerprint)) {
+      await saveExternalEvent(snapshot);
+      if (active !== session) return;
+      if (session.meta.dirtyById[eventId] !== marker) continue;
+      if (current && record && currentEventWithId(eventId) === current
+        && eventFingerprint(current) === eventFingerprint(record.state)) setExternalActiveEvent(snapshot);
+    }
+  }
+}
+
 /** Retry durable v3 markers even when the initial cloud pull failed. */
 async function resumePendingSessionMutations(session: Session): Promise<void> {
   if (active !== session) return;
   await useEventCatalogStore.getState().initialize();
   const localRecords = await safeListLocalRecords();
   if (active !== session) return;
-  const localById = new Map(localRecords.map((record) => [record.id, record.state]));
-  const current = useEventStore.getState().event;
-  if (current) localById.set(current.id, current);
+  await restorePendingDrafts(session, localRecords);
+  if (active !== session) return;
 
   for (const [eventId, marker] of Object.entries(session.meta.tombstonesById)) {
     if (marker.pending) void queueDelete(session, eventId);
   }
   for (const eventId of Object.keys(session.meta.dirtyById)) {
     if (session.meta.tombstonesById[eventId] || session.meta.conflictsById[eventId]) continue;
-    const snapshot = session.dirtySnapshots.get(eventId) ?? localById.get(eventId);
+    const snapshot = session.dirtySnapshots.get(eventId);
     if (snapshot) schedulePush(session, snapshot);
   }
 }
@@ -947,6 +974,11 @@ function queuePush(session: Session, event: VersionedEventState): Promise<void> 
     if (!session.meta.dirtyById[event.id]) return;
     if (pendingSnapshot) snapshot = cloneEvent(pendingSnapshot);
     snapshotFingerprint = eventFingerprint(snapshot);
+    const marker = session.meta.dirtyById[event.id];
+    if (marker.fingerprint && marker.fingerprint !== snapshotFingerprint) {
+      session.lastError = 'The pending draft does not match the saved event. Your stored data is kept. Retry sync before switching devices.';
+      return;
+    }
     if (isAmericanoEventV3(snapshot)) {
       // A queued save may have been superseded while an earlier one was in
       // flight. Use the current pending draft and its acknowledged revision.

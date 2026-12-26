@@ -55,6 +55,7 @@ let configured = false;
 let desired: string | null | undefined;
 let generation = 0;
 let readyGeneration = -1;
+let failedGeneration = -1;
 let tail = Promise.resolve();
 let boot: Promise<void> | undefined;
 
@@ -75,7 +76,9 @@ async function reconcile(sdk: PurchasesSdk, ticket: number) {
     if (ticket !== generation) return;
     applyCustomerInfo(result.customerInfo);
     readyGeneration = ticket;
+    failedGeneration = -1;
   } catch {
+    if (ticket === generation) failedGeneration = ticket;
     // Remain locked until a subsequent successful reconciliation.
     console.warn('[iap] Could not verify the billing account.');
   }
@@ -147,10 +150,14 @@ const accountChanged = { ok: false, error: 'Billing account is changing or unava
 
 function withCustomer(operation: (sdk: PurchasesSdk, ticket: number) => Promise<BillingResult>) {
   const ticket = generation;
-  if (ticket !== readyGeneration) return Promise.resolve(accountChanged);
+  // Keep account transitions blocked. A user action may retry a completed,
+  // failed identity check before any customer operation reaches the SDK.
+  if (ticket !== readyGeneration && ticket !== failedGeneration) return Promise.resolve(accountChanged);
   return enqueue(async () => {
     const { Purchases } = await import('@revenuecat/purchases-capacitor');
     if (ticket !== generation) return accountChanged;
+    if (readyGeneration !== ticket) await reconcile(Purchases, ticket);
+    if (ticket !== generation || readyGeneration !== ticket) return accountChanged;
     const result = await operation(Purchases, ticket);
     return ticket === generation ? result : accountChanged;
   });

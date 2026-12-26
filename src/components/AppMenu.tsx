@@ -14,7 +14,7 @@
  * Rendered by TopNav (operator routes) and DisplayScreen (live canvas).
  */
 
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useEventStore } from '@/store/eventStore';
 import { useAuth } from '@/hooks/useAuth';
@@ -38,6 +38,7 @@ export function AppMenu({ event, trigger, onCreate }: { event: EventState | null
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [clubOpen, setClubOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
 
   const navigate = useNavigate();
   const finishEventNow = useEventStore((s) => s.finishEventNow);
@@ -54,6 +55,7 @@ export function AppMenu({ event, trigger, onCreate }: { event: EventState | null
   return (
     <>
       <button
+        ref={menuButton}
         className="app-menu-toggle"
         onClick={() => setOpen(true)}
         aria-label="Menu"
@@ -234,7 +236,7 @@ export function AppMenu({ event, trigger, onCreate }: { event: EventState | null
 
       {authOpen && <AuthModal initialError={signOutError} onClose={() => { setAuthOpen(false); setSignOutError(null); }} />}
       {clubOpen && <ClubBrandingModal onClose={() => setClubOpen(false)} />}
-      {syncOpen && <CloudSyncDialog onClose={() => setSyncOpen(false)} />}
+      {syncOpen && <CloudSyncDialog onClose={() => setSyncOpen(false)} returnFocus={menuButton.current} />}
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>
   );

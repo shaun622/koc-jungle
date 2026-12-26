@@ -932,10 +932,12 @@ export function isPublicSignupPath(pathname: string): boolean {
 }
 
 export function publicSignupHashFromPath(pathname: string, search = ''): string | null {
+  // Issued legacy friendly slugs can use the full 100-character database limit.
+  // The first part of a two-part address is still an 80-character account slug.
   const match = pathname.match(
-    /^\/signup\/([a-z0-9][a-z0-9-]{0,79})(?:\/([a-z0-9][a-z0-9-]{0,119}))?\/?$/i,
+    /^\/signup\/([a-z0-9][a-z0-9-]{0,99})(?:\/([a-z0-9][a-z0-9-]{0,119}))?\/?$/i,
   );
-  if (!match) return null;
+  if (!match || (match[2] && match[1].length > 80)) return null;
   const route = match[2] ? `${match[1]}/${match[2]}` : match[1];
   return `#/signup/${route}${search}`;
 }

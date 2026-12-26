@@ -1,9 +1,24 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { getCloudSyncDraft, resolveCloudSyncConflict, retryCloudSync, useCloudSyncStatus } from '@/store/cloudSync';
 import { downloadJsonFile, toExportJson } from '@/utils/exportImport';
 import { Portal } from './Portal';
 
-export function CloudSyncDialog({ onClose }: { onClose: () => void }) {
+export function CloudSyncDialog({ onClose, returnFocus }: { onClose: () => void; returnFocus?: HTMLElement | null }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    if (!node) return;
+    const trigger = returnFocus ?? document.activeElement;
+    if (node.showModal) node.showModal();
+    else node.setAttribute('open', '');
+    // Start at the explanation even when several conflicts make the list scroll.
+    title.current?.focus();
+    return () => {
+      node.close?.();
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, [returnFocus]);
   const status = useCloudSyncStatus();
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState('');
@@ -24,9 +39,24 @@ export function CloudSyncDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Portal>
-      <div className="modal-backdrop" onClick={(event) => { if (!busy && event.target === event.currentTarget) onClose(); }}>
-        <div className="modal" role="dialog" aria-modal="true" aria-labelledby="cloud-sync-title">
-          <h2 id="cloud-sync-title">Cloud sync</h2>
+      <dialog ref={dialog} className="modal-backdrop cloud-sync-dialog" aria-modal="true" aria-labelledby="cloud-sync-title"
+        style={{ width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none', margin: 0, border: 0, color: 'inherit' }}
+        onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
+        onClick={event => { if (!busy && event.target === event.currentTarget) onClose(); }}
+        onKeyDown={event => {
+          event.stopPropagation();
+          if (event.key === 'Escape') { event.preventDefault(); if (!busy) onClose(); }
+          if (event.key !== 'Tab') return;
+          event.preventDefault();
+          const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'));
+          if (!buttons.length) return;
+          const index = buttons.findIndex(button => button === document.activeElement);
+          const next = index < 0 ? (event.shiftKey ? buttons.length - 1 : 0)
+            : (index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length;
+          buttons[next].focus();
+        }}>
+        <div className="modal">
+          <h2 ref={title} tabIndex={-1} id="cloud-sync-title">Cloud sync</h2>
           <p>{status.phase === 'synced' ? 'Your event changes are saved in the cloud.' : 'Local changes stay on this device until the cloud accepts them.'}</p>
           {status.error && <p role="status">{status.error}</p>}
           {status.conflicts.map((conflict) => (
@@ -58,7 +88,7 @@ export function CloudSyncDialog({ onClose }: { onClose: () => void }) {
             <button className="btn" disabled={busy !== null} onClick={onClose}>Done</button>
           </div>
         </div>
-      </div>
+      </dialog>
     </Portal>
   );
 }

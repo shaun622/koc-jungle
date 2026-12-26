@@ -3769,6 +3769,11 @@ button {
   box-shadow: 0 12px 32px -12px oklch(0% 0 0 / 0.8);
 }
 
+/* The existing full-screen cloud overlay already supplies the dimming. */
+dialog.cloud-sync-dialog::backdrop {
+  background: transparent;
+}
+dialog.cloud-sync-dialog #cloud-sync-title:focus { outline: none; }
 /* Confirm dialog */
 .modal-backdrop {
   position: fixed;

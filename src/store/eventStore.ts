@@ -1507,6 +1507,17 @@ export const useEventStore = create<EventStore>()(
         if (!event || event.status !== 'round-in-progress') return;
         const round = getCurrentRound(event);
         if (!round) return;
+        if (isKocEvent(event)) {
+          const issues = validateAssignments(round.matches, event.courts, event.teams);
+          const activeTeams = event.teams.filter((team) => team.active);
+          const assignedCourts = new Set(round.matches.map((match) => match.courtId));
+          if (!event.courts.length || round.matches.length !== event.courts.length
+            || assignedCourts.size !== event.courts.length
+            || activeTeams.length !== event.courts.length * 2 || issues.length) {
+            set({ lastError: 'This round does not match the event’s teams and courts. Export a backup before resetting play and preparing the courts again.' });
+            return;
+          }
+        }
         // Only the wave currently on court must be resolved — later waves are
         // still 0-0 (which reads as a tie) and earlier waves are already done.
         const currentWave = round.currentWave ?? 0;

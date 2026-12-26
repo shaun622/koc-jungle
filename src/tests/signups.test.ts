@@ -91,6 +91,19 @@ describe('public event sign-up helpers', () => {
     expect(publicSignupHashFromPath('/display')).toBeNull();
   });
 
+  it('accepts issued 100-character legacy links without widening account or event slugs', () => {
+    for (const length of [80, 81, 100]) {
+      const path = '/signup/' + 'a'.repeat(length);
+      expect(publicSignupHashFromPath(path + '/', '?ref=test')).toBe('#' + path + '?ref=test');
+    }
+    expect(publicSignupHashFromPath('/signup/' + 'a'.repeat(101))).toBeNull();
+    const account = 'a'.repeat(80);
+    const event = 'e'.repeat(120);
+    expect(publicSignupHashFromPath('/signup/' + account + '/' + event)).toBe('#/signup/' + account + '/' + event);
+    expect(publicSignupHashFromPath('/signup/' + account + 'a/' + event)).toBeNull();
+    expect(publicSignupHashFromPath('/signup/' + account + '/' + event + 'e')).toBeNull();
+  });
+
   it('recognises public sign-up routes so operator events cannot redirect them', () => {
     expect(isPublicSignupPath('/signup/jungle-padel/24-aug-2026-monday-high-silver-koc')).toBe(true);
     expect(isPublicSignupPath('/display')).toBe(false);
