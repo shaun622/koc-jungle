@@ -85,11 +85,97 @@
 .tv-display--quiet .night-timer-head{order:1;flex:none;display:flex;flex-direction:column;justify-content:center;gap:22px;border:0;padding:0}
 .tv-display--quiet .night-timer-head h2{font-size:36px;text-align:center;white-space:nowrap}
 .tv-display--quiet .night-timer-status{border:0;background:none;padding:0;font-size:22px}
-.tv-display--quiet .night-timer .tv-timer-value{font-size:min(calc(184cqw / var(--timer-digits,5)),50cqh);line-height:1.05;letter-spacing:-.075em;margin:0 0 40px;white-space:nowrap}
+.tv-display--quiet .night-timer .tv-timer-value{font-size:min(calc(156cqw / var(--timer-digits,5)),50cqh);line-height:1.05;letter-spacing:0;margin:0 0 40px;white-space:nowrap}
 .tv-display--quiet .night-timer :is(.tv-timer-label,.tv-timer-progress,.night-timer-scale,.night-timer-foot){display:none}
 .tv-display--quiet .tv-centre-tie{font-size:var(--tv-min-font);margin:0;min-width:0}
 .tv-display--quiet .tv-court-tie{font-size:min(var(--tv-min-font),10cqh);padding:2px 0;background:none;border:0}
+.tv-display--quiet .tv-court-tie .tv-tie-btn{min-height:min(calc(18px / var(--display-scale,1)),25cqh)}
 .tv-display--quiet .tv-tie-btn{font-family:var(--font-body)}
+/* Keep the zero action inside its court. The flexible row in .tv-main belongs
+   to the timer and side courts, including when every match is unscored. */
+.tv-centre-scores:has(>.tv-zero-confirm){
+  display:grid;
+  grid-template-columns:auto auto auto;
+  row-gap:4px;
+}
+.tv-centre-scores>.tv-zero-confirm{
+  grid-column:1/-1;
+  justify-self:center;
+  line-height:1.2;
+  padding:5px 14px;
+}
+/* WebKit otherwise sizes the header to its padding and clips the buttons. */
+.tv-court .tv-court-head{min-height:auto}
+.tv-court-head:has(>.tv-zero-confirm){align-items:center;gap:8px}
+.tv-court-head:has(>.tv-zero-confirm) .tv-court-name{
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.tv-court .tv-court-head>.tv-zero-confirm{
+  flex:none;
+  font-size:min(var(--tv-min-font),5.4cqw);
+  padding:5px 9px;
+  min-height:min(calc(24px / var(--display-scale,1)),24cqh);
+  line-height:1.15;
+}
+.mobile-court>.tv-zero-confirm{min-height:44px}
+/* On a short mirrored scoreboard, stacking a header and a tie picker above
+   and below two rows can leave only a few pixels for the score controls.
+   Move the header and picker beside the rows on these small cards. */
+.tv-display--quiet .tv-courts-col{container:side-courts / size}
+@container side-courts (max-height:665px){
+  .tv-display--quiet .tv-courts-col:has(>.tv-court:nth-child(3)) .tv-court{
+    grid-template-columns:25% minmax(0,1fr) auto;
+    grid-template-rows:repeat(2,minmax(0,1fr));
+    padding:4px 8px;
+    gap:1px 6px;
+  }
+  .tv-display--quiet .tv-courts-col:has(>.tv-court:nth-child(3)) .tv-court-head{
+    grid-area:1/1/3/2;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    gap:2px;
+    min-width:0;
+    padding:0;
+  }
+  .tv-display--quiet .tv-courts-col:has(>.tv-court:nth-child(3)) .tv-court-row{grid-column:2;gap:4px;padding:0}
+  .tv-display--quiet .tv-courts-col:has(>.tv-court:nth-child(3)) .tv-court-tie{
+    grid-area:1/3/3/4;
+    width:22cqw;
+    display:grid;
+    grid-template-rows:repeat(2,minmax(0,1fr));
+    gap:2px;
+    padding:0;
+    align-items:stretch;
+    font-size:min(17px,20cqh);
+  }
+  .tv-display--quiet .tv-courts-col:has(>.tv-court:nth-child(3)) .tv-court-tie .label{display:none}
+  .tv-display--quiet .tv-courts-col:has(>.tv-court:nth-child(3)) .tv-court-head .tv-zero-confirm{
+    font-size:min(17px,15cqh);
+    white-space:normal;
+    line-height:1.05;
+    padding:2px;
+    width:100%;
+    min-height:0;
+  }
+  .tv-display--quiet .tv-courts-col:has(>.tv-court:nth-child(3)) .tv-court-name{font-size:min(23px,24cqh);max-width:100%}
+  .tv-display--quiet .tv-courts-col:has(>.tv-court:nth-child(3)) .tv-court-team-name{font-size:min(24px,54cqh,11cqw)}
+  .tv-display--quiet .tv-courts-col:has(>.tv-court:nth-child(3)) .tv-court-score-group{gap:3px}
+  .tv-display--quiet .tv-courts-col:has(>.tv-court:nth-child(3)) .tv-court-score{font-size:min(36px,70cqh)}
+}
+/* Leave room for the tie picker on short mirrored screens. */
+@media(orientation:landscape) and (max-height:500px), (min-aspect-ratio:2/1){
+  .tv-display--quiet .night-timer{padding-block:8px}
+  .tv-display--quiet .night-timer-head{gap:8px}
+  .tv-display--quiet .night-timer .tv-timer-value{margin-bottom:10px}
+  .tv-display--quiet .tv-main{gap:10px}
+  .tv-display--quiet .tv-courts-col{gap:6px}
+  .tv-display--quiet .tv-courts-col .tv-court{padding-block:4px;row-gap:1px}
+  .tv-display--quiet .tv-court .tv-court-head{padding-bottom:0}
+  .tv-display--quiet .tv-court .tv-zero-confirm{font-size:min(23px,18cqh);padding-block:3px}
+}
 @media(max-width:1150px) and (orientation:landscape){
   .tv-display--quiet .tv-body{padding:12px 18px;gap:18px;grid-template-columns:minmax(0,23%) minmax(0,1fr)}
   .tv-display--quiet .tv-lower{grid-template-columns:minmax(0,1fr) minmax(0,1.08fr) minmax(0,1fr);gap:16px}

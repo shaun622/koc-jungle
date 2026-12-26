@@ -71,6 +71,26 @@ afterEach(async () => {
 });
 
 describe('quiet production scoreboard controls', () => {
+  it('keeps every unscored action inside its own court, leaving the timer row free', () => {
+    const event = liveEvent(3);
+    event.rounds[0].matches.forEach(match => {
+      match.scoreA = match.scoreB = 0;
+      match.resultEntered = false;
+    });
+    const { container } = show(event);
+    const main = container.querySelector('.tv-main')!;
+    expect(main.children[1]).toHaveClass('tv-lower');
+    expect(main.children[1]).toContainElement(screen.getByRole('timer'));
+    for (const court of event.courts) {
+      const confirm = screen.getByRole('button', { name: `Confirm played 0–0 on ${court.name}` });
+      expect(confirm.closest('.tv-centre, .tv-court')).toHaveTextContent(court.name);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm played 0–0 on Court 1' }));
+    expect(screen.getAllByRole('button', { name: /Confirm played/ })).toHaveLength(2);
+    expect(container.querySelectorAll('.tv-court-tie')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: 'End round' })).toBeDisabled();
+  });
+
   it('blocks round end for an untouched court and requires explicit confirmation of a played zero score', () => {
     const event = liveEvent(2);
     event.settings.tieRule = 'team-a-wins';

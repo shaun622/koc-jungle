@@ -917,6 +917,9 @@ function TvLiveCanvas({
                   centreMatch && onIncrement(centreMatch.id, 'B', delta)
                 }
               />
+              {showControls && centreMatch && centreA && centreB && (
+                <ConfirmZeroScoreButton match={centreMatch} courtName={centre?.name ?? 'Centre Court'} />
+              )}
             </div>
             <div className="tv-centre-team right">
               {centreB && <TeamAvatars players={centreB.players} size="md" />}
@@ -933,7 +936,6 @@ function TvLiveCanvas({
               teamA={centreA}
               teamB={centreB}
               onNominate={onNominateTieWinner}
-              courtName={centre?.name ?? 'Centre Court'}
             />
           )}
 
@@ -1060,17 +1062,13 @@ function CentreTieRow({
   teamA,
   teamB,
   onNominate,
-  courtName,
 }: {
   match: Match;
   teamA: Team;
   teamB: Team;
   onNominate: (matchId: string, winnerId: string) => void;
-  courtName: string;
 }) {
-  if (!isMatchResultEntered(match)) return <ConfirmZeroScoreButton match={match} courtName={courtName} />;
-  const tied = match.scoreA === match.scoreB;
-  if (!tied) return null;
+  if (!isMatchResultEntered(match) || match.scoreA !== match.scoreB) return null;
   return (
     <div className="tv-centre-tie">
       <span className="label">Tied. Pick winner:</span>
@@ -1141,6 +1139,7 @@ function TvCourtCard({
     <div className="tv-court">
       <div className="tv-court-head">
         <div className="tv-court-name">{court.name}</div>
+        {showControls && <ConfirmZeroScoreButton match={match} courtName={court.name} />}
         <div className="tv-court-pts">
           <span>{court.pointValue}</span> PTS
         </div>
@@ -1194,7 +1193,6 @@ function TvCourtCard({
           </button>
         </div>
       )}
-      {showControls && <ConfirmZeroScoreButton match={match} courtName={court.name} />}
     </div>
   );
 }
