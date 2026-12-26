@@ -21,6 +21,14 @@ final class LaunchTests: XCTestCase {
         add(attachment)
     }
 
+    private func stopApp(_ app: XCUIApplication) {
+        app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+        // The simulated WebKit networking and content processes outlive the
+        // foreground app. Keep teardown separate from the next timed launch.
+        Thread.sleep(forTimeInterval: 12)
+    }
+
     func testRepeatedColdLaunchAndInteractiveWebUI() {
         let app = XCUIApplication()
         for attempt in 1...3 {
@@ -31,8 +39,7 @@ final class LaunchTests: XCTestCase {
             app.buttons["Close"].firstMatch.tap()
             assertHome(app)
             screenshot("cold-launch-\(attempt)")
-            app.terminate()
-            XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+            stopApp(app)
         }
     }
 
@@ -54,5 +61,6 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Try a KoC demo"].waitForExistence(timeout: 10))
         app.buttons["Close"].firstMatch.tap()
         screenshot("resumed-landscape")
+        stopApp(app)
     }
 }

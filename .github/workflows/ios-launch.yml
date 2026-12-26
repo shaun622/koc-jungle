@@ -22,6 +22,11 @@ jobs:
         family: [iphone, ipad]
     env:
       COCOAPODS_DISABLE_STATS: true
+      # The shared CoreSimulator installation on the 20261216 image has a
+      # known mount failure on 27.0 (actions/runner-images#15553).
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      IOS_SIMULATOR_RUNTIME: '27.2'
+      TEST_FAMILY: ${{ matrix.family }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,18 +38,22 @@ jobs:
       - run: node scripts/check-ios-scene.mjs
       - run: npm run build
       - run: npm exec -- cap sync ios
-      - name: Launch the actual release-mode app on iOS 27
-        run: node scripts/run-ios-launch-tests.mjs ${{ matrix.family }}
+      - name: Run the release app on a fresh iOS 27 simulator
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          mkdir -p "ios-launch-results/$TEST_FAMILY"
+          node scripts/run-ios-launch-tests.mjs "$TEST_FAMILY" 2>&1 | tee "ios-launch-results/$TEST_FAMILY/launch.log"
       - name: Export readable test evidence
         if: always()
-        env:
-          TEST_FAMILY: ${{ matrix.family }}
+        timeout-minutes: 3
+        shell: bash
         run: |
           RESULT="ios-launch-results/$TEST_FAMILY/Launch.xcresult"
           if [ -d "$RESULT" ]; then
-            xcrun xcresulttool get test-results summary --path "$RESULT" --format json
+            xcrun xcresulttool get test-results summary --path "$RESULT" --format json | tee "ios-launch-results/$TEST_FAMILY/summary.json"
             xcrun xcresulttool export attachments --path "$RESULT" --output-path "ios-launch-results/$TEST_FAMILY/attachments"
-            xcrun xcresulttool export diagnostics --path "$RESULT" --output-path "ios-launch-results/$TEST_FAMILY/diagnostics"
+            node -e 'const r = require("./ios-launch-results/" + process.env.TEST_FAMILY + "/summary.json"); if (r.passedTests < 2 || r.failedTests || r.skippedTests || r.result !== "Passed") throw Error("Expected both launch tests to pass")'
           fi
       - uses: actions/upload-artifact@v4
         if: always()
