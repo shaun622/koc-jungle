@@ -952,6 +952,7 @@ button {
   overflow: hidden;
 }
 .setup-col {
+  min-width: 0;
   background: var(--bg-1);
   border: 1px solid var(--line-soft);
   border-radius: 14px;
@@ -959,6 +960,21 @@ button {
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+.setup-col .setup-input {
+  min-width: 0;
+}
+.setup-form > .setup-field {
+  min-width: 0;
+}
+@media (orientation: landscape) and (min-width: 769px) and (max-width: 1100px) {
+  .setup { gap: 10px; padding: 12px; }
+  .setup-col { padding: 14px; overflow-y: auto; }
+  .setup-col .setup-list { min-height: 90px; }
+  .setup-col .setup-court-row {
+    grid-template-columns: 22px 24px minmax(0, 1fr) 86px auto;
+    column-gap: 6px;
+  }
 }
 
 /* When the larger organiser sign-up editor is open in the fixed-height
@@ -1408,6 +1424,101 @@ button {
 /* ==========================================================================
    Seeding
    ========================================================================== */
+.setup-seed-hint {
+  align-self: center;
+  color: var(--text-2);
+  line-height: 1.35;
+  font-size: 16px;
+}
+/* Follow the actual navigation height on tablet and desktop. */
+@media (min-width: 769px) and (min-height: 501px) {
+  .op:has(> :is(.seed, .lbfull)) {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .op:has(> :is(.seed, .lbfull)) .op-top-meta {
+    white-space: nowrap;
+  }
+  .op > :is(.seed, .lbfull) {
+    position: relative;
+    inset: auto;
+    min-height: 0;
+    grid-row: 2;
+  }
+}
+.seed-heading {
+  flex: 1 1 320px;
+  overflow-wrap: anywhere;
+}
+.seed-heading .qual-sub {
+  display: block;
+}
+.seed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.seed-swap {
+  text-align: left;
+  min-height: 30px;
+  border-radius: 4px;
+}
+.seed-swap:hover, .seed-swap:focus-visible {
+  color: var(--lime);
+  outline-offset: -2px;
+}
+.seed-row.seed-selected {
+  border-color: var(--lime);
+  background: color-mix(in oklch, var(--lime) 12%, transparent);
+}
+.seed-import.modal {
+  margin: auto;
+  max-width: min(34rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 32px);
+  color: var(--text-0);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.seed-import::backdrop {
+  background: oklch(0% 0 0 / 0.75);
+}
+.seed-import code {
+  font: 13px/1.6 var(--font-mono);
+  background: var(--bg-2);
+  border-radius: 8px;
+  padding: 12px;
+}
+.seed-proposal {
+  min-height: 120px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.seed-proposal h3 {
+  font: 700 13px var(--font-display);
+  color: var(--lime);
+  background: var(--bg-2);
+  padding: 8px 12px;
+}
+.seed-proposal-team {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  font-size: 15px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.seed-proposal-team small {
+  display: block;
+  color: var(--text-2);
+}
+.seed-proposal-team > span {
+  font: 13px var(--font-mono);
+}
+.seed-import .seed-issue {
+  color: var(--amber);
+}
 .seed {
   position: absolute;
   inset: 64px 0 0 0;
@@ -1429,6 +1540,14 @@ button {
   padding-right: 4px;
 }
 
+/* Keep four rows of starting courts visible on a landscape tablet. */
+@media (orientation: landscape) and (min-width: 769px) and (max-height: 880px) {
+  .seed .seed-list { gap: 8px; }
+  .seed .seed-pair { padding: 3px 10px; gap: 1px; }
+  .seed .seed-row { padding-block: 0; }
+  .seed .seed-pair-header { padding-block: 2px; margin-bottom: 0; }
+}
+
 .seed-pair {
   background: var(--bg-1);
   border: 1px solid var(--line-soft);
@@ -1443,7 +1562,7 @@ button {
    grid cell — spanning the full row pushed everything else down and
    overflowed iPad landscape. */
 .seed-pair--centre {
-  background: linear-gradient(135deg, oklch(22% 0.05 80) 0%, oklch(18% 0.04 80) 100%);
+  background: linear-gradient(135deg, color-mix(in oklch, var(--gold) 9%, var(--bg-1)), var(--bg-1));
   border-color: color-mix(in oklch, var(--gold) 40%, transparent);
   box-shadow: 0 8px 28px -16px oklch(0% 0 0 / 0.6);
 }
@@ -1784,6 +1903,7 @@ button {
   letter-spacing: 0.04em;
 }
 .seed-drag {
+  touch-action: none;
   width: 22px;
   height: 22px;
   display: grid;
@@ -1901,7 +2021,7 @@ button {
   inset: 64px 0 0 0;
   padding: 24px 32px;
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto auto minmax(0, 1fr);
   gap: 16px;
   overflow: hidden;
 }
@@ -1942,6 +2062,13 @@ button {
 }
 .lbfull-row:last-child {
   border-bottom: 0;
+}
+@media (min-width: 769px) and (max-width: 1200px) {
+  .lbfull-header, .lbfull-row {
+    grid-template-columns: 46px minmax(0, 1fr) 52px 62px repeat(4, 42px) 70px;
+    gap: 10px;
+    padding-inline: 16px;
+  }
 }
 .lbfull-row.king {
   background: linear-gradient(90deg, color-mix(in oklch, var(--gold) 15%, transparent) 0%, transparent 60%);

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { eventRoute } from '@/lib/eventRoutes';
 import {
@@ -19,7 +19,8 @@ import { CSS } from '@dnd-kit/utilities';
 import { useEventStore } from '@/store/eventStore';
 import { teamLabelShort } from '@/store/selectors';
 import { rankTeamsByQualifier } from '@/logic/seeding';
-import { isCentreCourt, type Court } from '@/types/domain';
+import { isCentreCourt } from '@/types/domain';
+import { SeedImportDialog } from '@/components/SeedImportDialog';
 import { Icons } from '@/components/Icons';
 import { RandomiseTieModal, type TieGroup } from '@/components/RandomiseTieModal';
 
@@ -30,6 +31,11 @@ export function SeedingScreen() {
   const reopenFromSeeding = useEventStore((s) => s.reopenFromSeeding);
   const navigate = useNavigate();
 
+  // The phone setup button is at the bottom of a long, document-scrolling roster.
+  useLayoutEffect(() => {
+    if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
+  }, []);
+
   const ranked = useMemo(() => {
     if (!event?.qualifier) return [];
     return rankTeamsByQualifier(event.qualifier, event.teams, (id) => {
@@ -38,7 +44,8 @@ export function SeedingScreen() {
     });
   }, [event?.qualifier, event?.teams]);
 
-  const initialOrder = useMemo(() => {
+  // Derive the preview from the same assignments that will be locked, including sync updates.
+  const order = useMemo(() => {
     if (event?.pendingAssignments) {
       const sortedCourts = event.courts.slice().sort((a, b) => b.position - a.position);
       const order: string[] = [];
@@ -51,17 +58,25 @@ export function SeedingScreen() {
     return ranked.map((r) => r.teamId);
   }, [event?.pendingAssignments, event?.courts, ranked]);
 
-  const [order, setOrder] = useState<string[]>(initialOrder);
+  const [swapId, setSwapId] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [activeTieGroup, setActiveTieGroup] = useState<TieGroup | null>(null);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
   );
 
-  if (!event) return null;
+  if (!event || event.status !== 'seeding') return null;
 
   const sortedCourtsDesc = event.courts.slice().sort((a, b) => b.position - a.position);
   const scoreByTeam = new Map(ranked.map((r) => [r.teamId, r.score]));
+  const manual = !event.qualifier;
+  const activeIds = new Set(event.teams.filter((t) => t.active).map((t) => t.id));
+  const ready = !!event.pendingAssignments && order.length > 0 &&
+    order.length === sortedCourtsDesc.length * 2 && activeIds.size === order.length &&
+    new Set(order).size === order.length && order.every((id) => activeIds.has(id));
+  const canPlace = manual && ready;
+  const selected = canPlace && swapId && order.includes(swapId) ? swapId : null;
 
   // Any team whose qualifier score is shared with at least one other team
   // gets flagged — same-court ties matter too because the operator may want
@@ -112,7 +127,7 @@ export function SeedingScreen() {
       ) {
         j += 1;
       }
-      if (j - i > 1) {
+      if (!manual && j - i > 1) {
         const courtMin = Math.floor(i / 2);
         const courtMax = Math.floor((j - 1) / 2);
         if (courtMin !== courtMax) {
@@ -163,12 +178,24 @@ export function SeedingScreen() {
 
   const onDragEnd = (e: DragEndEvent) => {
     const { active, over } = e;
-    if (!over || active.id === over.id) return;
+    if (!ready || !over || active.id === over.id) return;
     const from = order.indexOf(String(active.id));
     const to = order.indexOf(String(over.id));
     if (from < 0 || to < 0) return;
-    const next = arrayMove(order, from, to);
-    setOrder(next);
+    setSwapId(null);
+    reorderSeeding(arrayMove(order, from, to));
+  };
+
+  const selectForSwap = (id: string) => {
+    if (!selected || selected === id) {
+      setSwapId(selected ? null : id);
+      return;
+    }
+    setSwapId(null);
+    const next = order.slice();
+    const a = order.indexOf(selected);
+    const b = order.indexOf(id);
+    [next[a], next[b]] = [next[b], next[a]];
     reorderSeeding(next);
   };
 
@@ -177,45 +204,52 @@ export function SeedingScreen() {
     for (let i = 0; i < newOrderInRange.length; i++) {
       next[rankMin + i] = newOrderInRange[i];
     }
-    setOrder(next);
     reorderSeeding(next);
   };
 
-  // Skip-qualifier case: no scores to rank by, so the operator either drags
-  // teams into order or shuffles the whole field with one tap.
-  const skippedQualifier = !event.qualifier;
   const randomiseAll = () => {
     const next = order.slice();
     for (let i = next.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [next[i], next[j]] = [next[j], next[i]];
     }
-    setOrder(next);
     reorderSeeding(next);
   };
 
   return (
     <div className="seed">
       <div className="qual-head">
-        <div>
+        <div className="seed-heading">
           <div className="qual-title">Seeding preview</div>
-          <div className="qual-sub">
-            {skippedQualifier
-              ? 'Drag teams into your seeding order, or shuffle the whole field. Top two take Centre Court; bottom two take Court 1.'
-              : 'Teams ranked by qualifier score. Drag to reorder tied teams. Top two take Centre Court; bottom two take Court 1.'}
+          <div className="qual-sub" aria-live="polite">
+            {!ready ? 'The roster has changed. Go back and check the teams on each court.'
+              : selected ? <>Select another team to swap with <strong>{teamLabelFor(event, selected)}</strong>.</>
+              : manual ? 'Tap two teams to swap places or drag a team to reorder.'
+              : 'Teams are ranked by qualifier score. Drag to reorder tied teams.'}
           </div>
         </div>
-        <div className="qual-meta">
-          {skippedQualifier ? (
-            <button className="btn sm" onClick={randomiseAll} title="Shuffle all teams">
-              🎲 Randomise all
-            </button>
-          ) : tieGroupCount > 0 ? (
-            `${tieGroupCount} tie${tieGroupCount === 1 ? '' : 's'}`
-          ) : (
-            'No ties to resolve'
-          )}
-        </div>
+        {canPlace ? (
+          <div className="seed-actions">
+            {selected ? (
+              <button type="button" className="btn sm" onClick={() => setSwapId(null)}>
+                Cancel swap
+              </button>
+            ) : (
+              <>
+                <button type="button" className="btn sm" onClick={() => setImportOpen(true)}>
+                  <Icons.Upload className="icon" aria-hidden /> Import averages
+                </button>
+                <button type="button" className="btn sm" onClick={randomiseAll} title="Shuffle all teams">
+                  🎲 Randomise all
+                </button>
+              </>
+            )}
+          </div>
+        ) : !manual && (
+          <div className="qual-meta">
+            {tieGroupCount > 0 ? `${tieGroupCount} tie${tieGroupCount === 1 ? '' : 's'}` : 'No ties to resolve'}
+          </div>
+        )}
       </div>
 
       <div className="seed-list">
@@ -245,6 +279,8 @@ export function SeedingScreen() {
                   {aId && (
                     <SortableRow
                       id={aId}
+                      onSelect={canPlace ? selectForSwap : undefined}
+                      selected={selected === aId}
                       rank={courtIndex * 2 + 1}
                       teamLabel={teamLabelFor(event, aId)}
                       playerLabel={playerLabelFor(event, aId)}
@@ -261,6 +297,8 @@ export function SeedingScreen() {
                   {bId && (
                     <SortableRow
                       id={bId}
+                      onSelect={canPlace ? selectForSwap : undefined}
+                      selected={selected === bId}
                       rank={courtIndex * 2 + 2}
                       teamLabel={teamLabelFor(event, bId)}
                       playerLabel={playerLabelFor(event, bId)}
@@ -293,13 +331,14 @@ export function SeedingScreen() {
 
       <div className="qual-bottom">
         <div className="qual-bottom-info">
-          {tieGroupCount > 0 ? (
+          {!ready ? 'Check the roster before starting.' : selected ? 'Finish or cancel the swap before starting.' : tieGroupCount > 0 ? (
             <>
               <span style={{ color: 'var(--amber)' }}>Tied qualifier scores.</span>{' '}
               Drag to choose seeding order.
             </>
           ) : (
-            <>Ready to lock seeding and start Round 1.</>
+            <>{sortedCourtsDesc[0].name} takes the top two seeds. {sortedCourtsDesc.length > 1 &&
+              <>{sortedCourtsDesc[sortedCourtsDesc.length - 1].name} takes the last two.</>}</>
           )}
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -318,9 +357,13 @@ export function SeedingScreen() {
           </button>
           <button
             className="btn lg primary"
+            disabled={!ready || !!selected}
             onClick={() => {
               lockSeedingAndStartRound1();
-              setTimeout(() => navigate(eventRoute(event.id, 'display')), 0);
+              const started = useEventStore.getState().event;
+              if (started?.id === event.id && started.status === 'round-in-progress') {
+                navigate(eventRoute(event.id, 'display'));
+              }
             }}
           >
             Lock seeding &amp; start Round 1 →
@@ -328,6 +371,14 @@ export function SeedingScreen() {
         </div>
       </div>
 
+      {importOpen && manual && (
+        <SeedImportDialog
+          event={event}
+          order={order}
+          courts={sortedCourtsDesc}
+          onClose={() => setImportOpen(false)}
+        />
+      )}
       <RandomiseTieModal
         open={!!activeTieGroup}
         group={activeTieGroup}
@@ -356,6 +407,8 @@ function playerLabelFor(
 
 function SortableRow({
   id,
+  onSelect,
+  selected,
   rank,
   teamLabel,
   playerLabel,
@@ -366,6 +419,8 @@ function SortableRow({
   onRandomise,
 }: {
   id: string;
+  onSelect?: (id: string) => void;
+  selected: boolean;
   rank: number;
   teamLabel: string;
   playerLabel: string;
@@ -385,19 +440,27 @@ function SortableRow({
     transition,
   };
   const tied = tiePalette !== undefined;
+  const label = <>{teamLabel}{playerLabel && <span className="players">· {playerLabel}</span>}</>;
   const tiedClass = tied ? `tied tied--${tiePalette === 0 ? 'a' : 'b'} ` : '';
   return (
     <div
       ref={setNodeRef}
       style={style}
-      className={'seed-row ' + tiedClass + (isDragging ? 'dragging ' : '')}
+      className={'seed-row ' + tiedClass + (isDragging ? 'dragging ' : '') + (selected ? 'seed-selected' : '')}
     >
       <span className="seed-rank">#{rank}</span>
       <span className="seed-team-name">
-        <span className="seed-team-name-text">
-          {teamLabel}
-          {playerLabel && <span className="players">· {playerLabel}</span>}
-        </span>
+        {onSelect ? (
+          <button
+            type="button"
+            className="seed-team-name-text seed-swap"
+            onClick={() => onSelect(id)}
+            aria-pressed={selected}
+            aria-label={`Swap ${teamLabel}, seed ${rank}`}
+          >
+            {label}
+          </button>
+        ) : <span className="seed-team-name-text">{label}</span>}
         {randomiseGroup && (
           <button
             className="seed-randomise-chip"
@@ -429,6 +492,3 @@ function SortableRow({
     </div>
   );
 }
-
-// Silence the unused-import warning for Court (kept for future expansion)
-void (null as unknown as Court);

@@ -1,0 +1,42 @@
+.results-export {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  gap: 5px;
+}
+.results-export-error {
+  color: var(--red);
+  font-size: 12px;
+  max-width: 260px;
+  overflow-wrap: anywhere;
+}
+.results-standings-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+@media (max-width: 600px) {
+  .lbfull > .qual-head {
+    flex-wrap: wrap;
+  }
+  .results-standings-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .display-toolbar--complete > .results-export {
+    flex: 1 1 auto;
+  }
+  /* The fifth action adds a third row to the fixed two-column toolbar. */
+  .display-shell--mobile .kc-final ~ .display-toolbar--complete:has(.results-export) > .btn.ghost {
+    grid-column: 1 / -1;
+  }
+  .display-shell--mobile:has(.display-toolbar--complete .results-export) .kc-final {
+    padding-bottom: calc(165px + env(safe-area-inset-bottom));
+  }
+  .display-shell--mobile:has(.display-toolbar--complete .results-export):has(.kc-resume) .kc-final {
+    padding-bottom: calc(215px + env(safe-area-inset-bottom));
+  }
+}

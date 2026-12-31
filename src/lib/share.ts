@@ -1,10 +1,10 @@
 /**
- * Cross-platform image sharing.
+ * Cross-platform file sharing and downloads.
  *
  * On the native iOS/Android app (Capacitor WKWebView) the Web Share API with
  * files is unavailable and an `<a download>` click silently no-ops — so the
  * "share" button appears to do nothing. There we route through the native
- * Share plugin (write the image to the cache dir, hand its file URI to the OS
+ * Share plugin (write the file to the cache dir, hand its file URI to the OS
  * share sheet). On the web we keep the Web Share API with a download fallback.
  *
  * Mirrors the dynamic-import Capacitor pattern in src/lib/haptics.ts so the
@@ -22,7 +22,7 @@ export interface ShareResult {
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read the image data.'));
+    reader.onerror = () => reject(new Error('Could not read the file data.'));
     reader.onload = () => {
       const result = String(reader.result);
       // data:image/png;base64,XXXX -> XXXX
@@ -36,6 +36,13 @@ function blobToBase64(blob: Blob): Promise<string> {
 export async function shareImageBlob(
   blob: Blob,
   opts: { filename: string; title?: string; text?: string },
+): Promise<ShareResult> {
+  return shareFileBlob(blob, opts);
+}
+
+export async function shareFileBlob(
+  blob: Blob,
+  opts: { filename: string; title?: string; text?: string; downloadOnWeb?: boolean },
 ): Promise<ShareResult> {
   if (native) {
     try {
@@ -61,7 +68,7 @@ export async function shareImageBlob(
   // Web: Web Share API with files, else download.
   const file = new File([blob], opts.filename, { type: blob.type || 'image/png' });
   const canShareFiles =
-    typeof navigator !== 'undefined' &&
+    !opts.downloadOnWeb && typeof navigator !== 'undefined' &&
     typeof navigator.canShare === 'function' &&
     navigator.canShare({ files: [file] });
   if (canShareFiles && typeof navigator.share === 'function') {
@@ -73,18 +80,25 @@ export async function shareImageBlob(
       // fall through to download
     }
   }
+  let url: string | undefined;
+  let a: HTMLAnchorElement | undefined;
   try {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
+    url = URL.createObjectURL(blob);
+    a = document.createElement('a');
     a.href = url;
     a.download = opts.filename;
     document.body.appendChild(a);
     a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    // Allow the browser to pick up the download before releasing its URL.
+    const downloadUrl = url;
+    setTimeout(() => URL.revokeObjectURL(downloadUrl), 10_000);
+    url = undefined;
     return { ok: true };
   } catch (err) {
     console.warn('[share] download fallback failed', err);
-    return { ok: false, error: 'Could not share or download the image.' };
+    return { ok: false, error: 'Could not share or download the file. Try again.' };
+  } finally {
+    a?.remove();
+    if (url) URL.revokeObjectURL(url);
   }
 }

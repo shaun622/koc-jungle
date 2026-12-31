@@ -16,6 +16,7 @@ import { computeAmericanoStandingsV3 } from '@/logic/americanoV3/standings';
 import { isAmericanoEventV2, isAmericanoEventV3, type VersionedEventState } from '@/logic/eventVersions';
 import { KOC_RANKING_ORDER } from '@/logic/kocRules';
 import { hasCompletedResults } from '@/logic/scoring';
+import { ResultsExportButton } from '@/components/ResultsExportButton';
 
 function LegacyLeaderboardScreen() {
   const event = useEventStore((s) => s.event);
@@ -53,12 +54,13 @@ function LegacyLeaderboardScreen() {
               : 'Live nightly totals. Tap a team to see their round-by-round history.'}
           </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div className="results-standings-actions">
           <div className="qual-meta">
             {completedRounds > 0
               ? `Through Round ${completedRounds}`
               : 'No rounds completed yet'}
           </div>
+          {!editMode && <ResultsExportButton event={event} className="btn sm" />}
           {canEdit && (
             <button
               className={'btn sm ' + (editMode ? 'primary' : '')}

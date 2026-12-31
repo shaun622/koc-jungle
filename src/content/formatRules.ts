@@ -32,7 +32,8 @@ const koc: FormatRuleGuide = {
   bestFor:
     'Mixed-skill nights and social play. The classic padel night where everyone moves between courts each round and the strongest team ends up defending the top.',
   rules: [
-    'Teams are seeded onto courts via a short qualifier round, or the operator can skip the qualifier and seed manually.',
+    'Choose a qualifier round or select Manual or CSV under Starting courts. Tap two teams to swap them, drag to reorder or import player averages.',
+    'Importing averages places teams by the mean of both partners’ court points per night. Check newcomers manually. Everyone starts the night on zero.',
     'Each round, every court plays simultaneously for a fixed duration set by the operator.',
     'At the end of the round, the winning team on each court moves UP one court and the losing team moves DOWN one court.',
     'Centre Court is special: the winner stays as "King" and defends; the loser drops one court.',
@@ -40,7 +41,7 @@ const koc: FormatRuleGuide = {
     'Total event length is set by the operator (default 6 rounds).',
   ],
   scoring:
-    `Each court has a point value (higher courts pay more). Win the match to earn the court's point value. ${KOC_RANKING_ORDER} An organizer's manual points correction replaces that team's match-derived total.`,
+    `Each court has a point value (higher courts pay more). Win the match to earn the court's point value. ${KOC_RANKING_ORDER} An organizer's manual points correction replaces that team's match-derived total. Choose Export CSV on the podium or in Standings to save the final results.`,
 };
 
 const americano: FormatRuleGuide = {

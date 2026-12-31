@@ -756,15 +756,23 @@ function LegacySetupScreen() {
           {format.usesQualifier && (
             <>
               <div className="setup-field">
-                <label htmlFor="setup-qualifier-enabled">Use qualifier round</label>
-                <ToggleField
-                  id="setup-qualifier-enabled"
-                  label="Use qualifier round"
+                <label htmlFor="starting-courts">Starting courts</label>
+                <select
+                  id="starting-courts"
+                  className="setup-input"
+                  value={qualifierEnabled ? 'qualifier' : 'manual'}
+                  onChange={(e) => setQualifierEnabled(e.target.value === 'qualifier')}
                   disabled={event.status !== 'setup'}
-                  value={qualifierEnabled}
-                  onChange={(v) => setQualifierEnabled(v)}
-                />
+                >
+                  <option value="qualifier">Qualifier round</option>
+                  <option value="manual">Manual or CSV</option>
+                </select>
               </div>
+              {!qualifierEnabled && event.status === 'setup' && (
+                <div className="setup-seed-hint">
+                  Place teams yourself or import player averages on the next screen.
+                </div>
+              )}
               {qualifierEnabled && (
                 <>
                   <div className="setup-field">

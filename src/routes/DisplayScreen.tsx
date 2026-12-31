@@ -40,6 +40,7 @@ import { eventRoute } from '@/lib/eventRoutes';
 import { AmericanoDisplay } from '@/components/americano/AmericanoDisplay';
 import { AmericanoDisplayV3 } from '@/components/americano/AmericanoDisplayV3';
 import { isAmericanoEventV2, isAmericanoEventV3, type VersionedEventState } from '@/logic/eventVersions';
+import { ResultsExportButton } from '@/components/ResultsExportButton';
 
 type MovementArrow = 'up' | 'down' | 'stay' | 'king';
 interface Movement {
@@ -383,6 +384,7 @@ function LegacyDisplayScreen() {
           <button className="btn" onClick={() => setShowEditPoints(true)}>
             Edit points
           </button>
+          {!showEditPoints && <ResultsExportButton event={event} />}
           <button className="btn ghost" onClick={() => navigate(eventRoute(event.id, 'leaderboard'))}>
             Full standings
           </button>
